@@ -1,0 +1,30 @@
+.identity-dialog {
+  position: fixed; margin: auto; width: min(25rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem); overflow: auto; padding: clamp(20px, 5vw, 30px);
+  border: 1px solid var(--border-strong); border-radius: 18px;
+  background: var(--bg-elevated); color: var(--text); box-shadow: var(--menu-shadow);
+}
+.identity-dialog::backdrop { background: rgb(0 0 0 / 42%); }
+.identity-dialog header, .personal-memory-item { display: flex; align-items: center; gap: 8px; }
+.identity-dialog h2 { margin: 0 auto 0 0; font-size: 22px; }
+.identity-dialog .icon-btn, .personal-memory-item button { min-width: 44px; min-height: 44px; }
+.identity-description { color: var(--text-2); line-height: 1.6; margin: 10px 0 20px; }
+.identity-dialog label, .personal-memory-form label { display: grid; gap: 6px; margin: 12px 0; font-size: 14px; font-weight: 500; }
+.identity-dialog input, .personal-memory-form textarea {
+  width: 100%; padding: 10px 12px; min-height: 44px; border: 1px solid var(--border-strong);
+  border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 16px;
+}
+.identity-dialog .primary-btn { width: 100%; min-height: 44px; }
+.identity-error { color: var(--danger); font-size: 14px; line-height: 1.5; }
+.identity-error:not(:empty) { padding-bottom: 12px; }
+.identity-link { display: block; margin: 4px auto 0; padding: 0 12px; min-height: 44px; background: transparent; border: 0; color: var(--text-2); text-decoration: underline; text-underline-offset: 3px; font: inherit; cursor: pointer; }
+.identity-dialog [hidden], .personal-memory-form [hidden] { display: none; }
+.identity-dialog :focus-visible, .personal-memory :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.personal-memory { padding-bottom: 16px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
+.personal-memory h3 { font-size: 16px; margin: 0 0 4px; }
+.personal-memory p { color: var(--text-2); font-size: 14px; line-height: 1.6; }
+.personal-memory-item { padding: 3px 0; border-bottom: 1px solid var(--border); }
+.personal-memory-item span { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.personal-memory-item button { padding: 4px; }
+.personal-memory-form textarea { min-height: 70px; resize: vertical; }
+.personal-memory-form .ghost-btn { min-height: 44px; }
