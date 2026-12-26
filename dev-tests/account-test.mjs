@@ -65,14 +65,11 @@ if (process.argv.includes("--seed-legacy")) {
     images: { photo: legacyImage, document: "old text" }, providers: [{ id: "old", apiKey: "legacy-test-key" }],
   }), { flag: "wx" });
 } else {
-  const legacy = await ok("/api/store", gate);
-  assert.equal(legacy.images.photo, legacyImage);
-  assert.equal(legacy.conversations[0].messages[0].attachments[0].name, "prior.txt");
-  assert.equal((await fs.readFile(path.join(dir, "images/photo"), "utf8")), legacyImage);
-  assert.equal(JSON.parse(await fs.readFile(path.join(dir, "store.json"), "utf8")).images, undefined);
+  const legacyOnDisk = await fs.readFile(path.join(dir, "store.json"), "utf8");
+  assert.equal((await request("/api/store", gate)).status, 401);
   assert.equal((await request("/api/account", {}, { action: "register", username: "made", password })).status, 401);
   assert.equal((await request("/api/account", { ...gate, origin: "https://wrong.example" }, { action: "register", username: "made", password })).status, 403);
-  console.log("  PASS  site gate, legacy conversations and inline attachment migration");
+  console.log("  PASS  registration invite, same-origin writes and historical data isolation");
 
   const a = await change("register", "用户甲");
   const b = await change("register", "用户乙");
@@ -92,7 +89,7 @@ if (process.argv.includes("--seed-legacy")) {
   }
   assert.equal((await request("/api/store", { ...a.headers, "X-AIChat-Scope": b.account.id }, payload("stale"))).status, 409);
   assert.equal((await request("/api/store", { cookie: a.headers.cookie }, payload("old tab"))).status, 409);
-  assert.equal((await request("/api/store", { ...gate, "X-AIChat-Scope": a.account.id }, payload("no cookie"))).status, 409);
+  assert.equal((await request("/api/store", { ...gate, "X-AIChat-Scope": a.account.id }, payload("no cookie"))).status, 401);
   console.log("  PASS  two accounts, same conversation and attachment IDs, personal memory, providers, stale tabs");
 
   const mergeNotes = (memory) => ok("/api/store", a.headers, { mode: "merge", memory }).then((result) => result.memory);
@@ -114,7 +111,7 @@ if (process.argv.includes("--seed-legacy")) {
   assert.deepEqual(afterClear.personal, [note("new", "after clearing", 41)]);
   assert.equal(afterClear.personalClearedAt, 40);
   assert.equal((await ok("/api/store", b.headers)).memory.personal, undefined);
-  assert.equal((await ok("/api/store", gate)).memory.personalDeleted, undefined);
+  assert.equal((await request("/api/store", gate)).status, 401);
   console.log("  PASS  concurrent devices merge separate notes, edits, delete, clear and old snapshots");
 
   const aRequest = generation("SLOWTEST", "first-request");
@@ -173,6 +170,6 @@ if (process.argv.includes("--seed-legacy")) {
   await fs.writeFile(indexPath, JSON.stringify(index));
   assert.equal((await request("/api/gen?active=1", a.headers)).status, 401);
   assert.equal((await ok("/api/account", a.headers)).account, null);
-  assert.equal((await ok("/api/store", gate)).images.photo, legacyImage);
+  assert.equal(await fs.readFile(path.join(dir, "store.json"), "utf8"), legacyOnDisk);
   console.log("  PASS  logout revocation, expired session, original shared workspace preserved");
 }

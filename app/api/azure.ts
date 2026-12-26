@@ -1,5 +1,4 @@
 import { ModelProvider } from "@/app/constant";
-import { prettyObject } from "@/app/utils/format";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "./auth";
 import { requestOpenai } from "./common";
@@ -27,6 +26,6 @@ export async function handle(
     return await requestOpenai(req);
   } catch (e) {
     console.error("[Azure] ", e);
-    return NextResponse.json(prettyObject(e));
+    return NextResponse.json({ error: "服务商请求失败" }, { status: 502 });
   }
 }

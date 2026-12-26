@@ -1,0 +1,43 @@
+:root {
+  --motion-feedback: 100ms;
+  --motion-exit: 115ms;
+  --motion-enter: 165ms;
+  --motion-panel: 210ms;
+  --motion-layout: 240ms;
+  --ease-enter: cubic-bezier(0.2, 0.75, 0.2, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 0.8, 0.45);
+}
+
+@keyframes chat-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes chat-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after,
+  ::backdrop {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+  .web-activity::details-content {
+    transition: none !important;
+  }
+}

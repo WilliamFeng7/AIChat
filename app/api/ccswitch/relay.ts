@@ -1,3 +1,5 @@
+import { providerFetch } from "../outbound";
+import { boundedText } from "../limits";
 /**
  * 中转发送：整流 → 发送 → 按报错整流 → 重试一次
  *
@@ -53,13 +55,13 @@ export async function sendWithRectify(
   kind: RelayKind,
 ): Promise<Response> {
   const send = (payload: any) =>
-    fetch(url, { ...init, body: JSON.stringify(payload) });
+    providerFetch(url, { ...init, body: JSON.stringify(payload) });
 
   const first = await send(body);
   if (first.ok) return first;
 
   // 错误响应体一般只有几百字节，读出来判断整流方向是安全的
-  const raw = await first.text().catch(() => "");
+  const raw = await boundedText(first, 16384);
   const message = extractErrorMessage(raw);
   const action = rectifyForError(body, message, kind);
 
@@ -72,13 +74,13 @@ export async function sendWithRectify(
     });
   }
 
-  console.log(`[Relay] rectify(${action}) then retry — upstream said: ${message.slice(0, 160)}`);
+  console.log(`[Relay] rectify(${action}) then retry`);
 
   const retried = await send(body);
   if (retried.ok) return retried;
 
   // 重试仍失败：返回重试后的错误（更贴近真实原因），并标注已整流过
-  const retriedRaw = await retried.text().catch(() => "");
+  const retriedRaw = await boundedText(retried, 16384);
   const headers = new Headers(retried.headers);
   headers.set("x-relay-rectified", action);
   return new Response(retriedRaw, {

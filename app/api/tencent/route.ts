@@ -1,22 +1,22 @@
+import { providerResponseHeaders } from "../safeurl";
+import { requireAccount } from "../accounts";
 import { getServerSideConfig } from "@/app/config/server";
 import { TENCENT_BASE_URL, ModelProvider } from "@/app/constant";
-import { prettyObject } from "@/app/utils/format";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/app/api/auth";
 import { getHeader } from "@/app/utils/tencent";
 
 const serverConfig = getServerSideConfig();
 
-async function handle(
-  req: NextRequest,
-  { params }: { params: { path: string[] } },
-) {
-  console.log("[Tencent Route] params ", params);
+async function handle(req: NextRequest) {
+  const account = await requireAccount(req);
+  if (account instanceof Response) return account;
 
   if (req.method === "OPTIONS") {
     return NextResponse.json({ body: "OK" }, { status: 200 });
   }
 
+  if (req.method !== "POST") return NextResponse.json({ error: "请使用 POST" }, { status: 405 });
   const authResult = auth(req, ModelProvider.Hunyuan);
   if (authResult.error) {
     return NextResponse.json(authResult, {
@@ -29,14 +29,14 @@ async function handle(
     return response;
   } catch (e) {
     console.error("[Tencent] ", e);
-    return NextResponse.json(prettyObject(e));
+    return NextResponse.json({ error: "服务商请求失败" }, { status: 502 });
   }
 }
 
 export const GET = handle;
 export const POST = handle;
 
-export const runtime = "edge";
+export const runtime = "nodejs";
 export const preferredRegion = [
   "arn1",
   "bom1",
@@ -101,7 +101,7 @@ async function request(req: NextRequest) {
     const res = await fetch(fetchUrl, fetchOptions);
 
     // to prevent browser prompt for credentials
-    const newHeaders = new Headers(res.headers);
+    const newHeaders = providerResponseHeaders(res);
     newHeaders.delete("www-authenticate");
     // to disable nginx buffering
     newHeaders.set("X-Accel-Buffering", "no");

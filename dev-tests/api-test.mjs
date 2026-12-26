@@ -1,8 +1,9 @@
+import { testSession } from "./session.mjs";
 // 集成测试：打本地 next dev + mock 上游（可用环境变量覆盖）
 const BASE = process.env.TEST_BASE || "http://127.0.0.1:3199";
 const MOCK = process.env.TEST_MOCK || "http://127.0.0.1:3198";
 const CODE = process.env.TEST_CODE || "test-access-code";
-const AUTH = { Authorization: `Bearer nk-${CODE}` };
+const AUTH = await testSession(BASE, CODE, "接口回归");
 const JSONH = { "Content-Type": "application/json" };
 
 let pass = 0, fail = 0;
@@ -63,12 +64,11 @@ async function main() {
   r = await jfetch("/api/store?light=1", { headers: { Authorization: "Bearer nk-wrong-code" } });
   check("错误访问码 → 401", r.status === 401);
   r = await jfetch("/api/store?light=1", { headers: AUTH });
-  const setCookie = r.headers.get("set-cookie") || "";
-  const cookie = setCookie.split(";")[0];
-  check("正确访问码 → 200", r.status === 200);
-  check("响应种下 cgpt_auth cookie", cookie.startsWith("cgpt_auth="), setCookie);
-  r = await jfetch("/api/store?light=1", { headers: { cookie } });
-  check("仅凭 cookie → 200（EventSource 场景）", r.status === 200);
+  const cookie = AUTH.cookie;
+  check("个人账号可以读取自己的空间", r.status === 200);
+  check("登录凭证为会话 cookie", cookie.startsWith("aichat_session="));
+  r = await jfetch("/api/store?light=1&scope=" + AUTH["X-AIChat-Scope"], { headers: { cookie } });
+  check("EventSource 可凭会话和工作区读取", r.status === 200);
   r = await jfetch("/api/gen?active=1", { headers: AUTH });
   check("GET /api/gen?active=1 → 200 且为空数组", r.status === 200 && Array.isArray(r.data) && r.data.length === 0);
   r = await jfetch("/api/search", { method: "POST", headers: JSONH, body: JSON.stringify({ query: "x" }) });
@@ -163,6 +163,44 @@ async function main() {
   g = await jfetch(`/api/store?conv=${convE.id}`, { headers: AUTH });
   check("失败的生成不写 assistant 空消息", g.data?.conv?.messages?.length === 1);
 
+  // Regeneration must not destroy the previous answer before the new one succeeds.
+  const retry = (prompt) => ({
+    id: "retry-" + uid(), title: "retry", updatedAt: Date.now(),
+    messages: [{role:"user",content:prompt},{role:"assistant",content:"经过校对的原回复"}],
+  });
+  const badRetry = retry("FAILTEST"), goodRetry = retry("重试问题"), stopRetry = retry("STREAM-LESSON 斜面受力");
+  await jfetch("/api/store", {method:"POST",headers:{...JSONH,...AUTH},
+    body:JSON.stringify({mode:"merge",conversations:[badRetry,goodRetry,stopRetry]})});
+  const rerun = conv => jfetch("/api/gen",{method:"POST",headers:{...JSONH,...AUTH},
+    body:JSON.stringify({convId:conv.id,conv,replaceLast:true,provider:providerMock,model:"mock-model"})});
+  const savedReplies = async conv => (await jfetch("/api/store?conv="+conv.id,{headers:AUTH})).data.conv.messages;
+  await rerun(badRetry);
+  await consumeSSE(badRetry.id,cookie);
+  check("重新生成失败时原答复仍在",JSON.stringify(await savedReplies(badRetry))===JSON.stringify(badRetry.messages));
+  await rerun(stopRetry);
+  await sleep(390);
+  await jfetch("/api/gen",{method:"POST",headers:{...JSONH,...AUTH},body:JSON.stringify({stop:true,convId:stopRetry.id})});
+  await consumeSSE(stopRetry.id,cookie);
+  check("停止重试不会用半段内容替换原答复",JSON.stringify(await savedReplies(stopRetry))===JSON.stringify(stopRetry.messages));
+  await rerun(goodRetry);
+  const doneRetry=await consumeSSE(goodRetry.id,cookie);
+  const replaced=await savedReplies(goodRetry);
+  check("重新生成成功只更新最后一轮",doneRetry.last.status==="done"&&replaced.length===2&&replaced.at(-1).content===doneRetry.last.content);
+  check("过期的重试不能覆盖新答复",(await rerun(goodRetry)).status===412);
+
+  for (const [question, status, result] of [
+    ["TEST-VISIBLE-REFUSAL","done","服务商返回的说明"],
+    ["TEST-PARTS","done","分段正文"],
+    ["TEST-FILTERED","error","拦截"],
+    ["TEST-LENGTH","error","长度上限"]
+  ]) {
+    const id="reply-format-"+uid();
+    await jfetch("/api/gen",{method:"POST",headers:{...JSONH,...AUTH},body:JSON.stringify({convId:id,inline:true,
+      provider:providerMock,model:"mock-model",messages:[{role:"user",content:question}]})});
+    const {last}=await consumeSSE(id,cookie);
+    check("回复格式 "+question,last?.status===status&&(status==="done"?last.content===result:last.error?.message?.includes(result)));
+  }
+
   console.log("== 7. 无痕模式（inline）==");
   r = await jfetch("/api/gen", { method: "POST", headers: { ...JSONH, ...AUTH }, body: JSON.stringify({ convId: "incog-" + uid(), inline: true, provider: providerMock, model: "mock-model", messages: [{ role: "user", content: "hi" }] }) });
   check("inline 生成启动", r.status === 200 && r.data?.ok === true);
@@ -199,7 +237,7 @@ async function main() {
   console.log("== 10. 代理路由（原版 [provider]）==");
   await drainMock(); // 清掉前面生成测试打到 mock 的请求，只留本节的
   r = await jfetch("/api/openai/v1/chat/completions", { method: "POST", headers: { ...JSONH, ...AUTH }, body: JSON.stringify({ model: "mock-model", stream: false, messages: [{ role: "user", content: "via proxy" }] }) });
-  check("代理路由带访问码可用", r.status === 200, `status=${r.status}`);
+  check("代理路由登录后可用", r.status === 200, `status=${r.status}`);
   upstreamReqs = await (await fetch(MOCK + "/__requests")).json();
   const pReq = upstreamReqs.find((x) => x.url.includes("chat/completions"));
   check("代理注入服务器系统 Key", pReq?.auth === "Bearer sk-server-dummy", pReq?.auth);
@@ -212,9 +250,9 @@ async function main() {
   r = await jfetch("/api/config");
   check("/api/config 公开且只暴露安全字段", r.status === 200 && r.data?.needCode === true && !("code" in (r.data || {})) && !JSON.stringify(r.data).includes("sk-"));
 
-  console.log("== 11. /api/search 无 Key 降级 ==");
+  console.log("== 11. /api/search 兼容读取 ==");
   r = await jfetch("/api/search", { method: "POST", headers: { ...JSONH, ...AUTH }, body: JSON.stringify({ query: "test" }) });
-  check("无 TAVILY_API_KEY → 500 提示", r.status === 500, JSON.stringify(r.data));
+  check("搜索兼容入口返回模拟来源", r.status === 200 && r.data?.results?.[0]?.title === "课程资料", JSON.stringify(r.data));
 
   console.log("== 12. 安全加固（SSRF 守卫 + 白名单 + 过期快照合并）==");
   // SSRF：x-override-base-url 指向云元数据/非 http → 400（ENFORCE_SAFE_OVERRIDE=1 下生效）
@@ -279,7 +317,7 @@ async function main() {
 
   // 连不上的地址判为 failed（端口没人监听）
   r = await jfetch("/api/probe", { method: "POST", headers: { ...JSONH, ...AUTH }, body: JSON.stringify({ baseURL: "http://127.0.0.1:1", type: "openai", name: "dead", model: "x" }) });
-  check("连不上的地址判为 failed", r.data?.reach?.success === false, JSON.stringify(r.data?.reach));
+  check("未授权的本机端口被拦截", r.status === 400);
 
   // OpenCode Zen：合法档位逐模型（目录数据来自 cc-switch 预设），低档向上钳到最近合法档
   r = await jfetch("/api/probe", { method: "POST", headers: { ...JSONH, ...AUTH }, body: JSON.stringify({ baseURL: MOCK + "/zen/go", type: "openai", name: "OpenCode Go", model: "deepseek-v4-pro" }) });
@@ -330,7 +368,7 @@ async function main() {
   let respBody = sentResp ? JSON.parse(sentResp.body) : {};
   check("Responses 打到 /v1/responses", !!sentResp, sentResp?.url);
   check("Responses 用 input 而非 messages", Array.isArray(respBody.input) && respBody.messages === undefined, JSON.stringify(Object.keys(respBody)));
-  check("Responses system → instructions", respBody.instructions === "be brief", String(respBody.instructions));
+  check("Responses system → instructions", respBody.instructions.includes("be brief"), String(respBody.instructions));
   check("Responses 档位写在 reasoning.effort", respBody.reasoning?.effort === "high" && respBody.reasoning_effort === undefined, JSON.stringify(respBody.reasoning));
 
   // 模型目录：cc-switch 预设自带的上下文窗口与合法档位

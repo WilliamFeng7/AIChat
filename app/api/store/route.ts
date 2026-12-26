@@ -1,4 +1,8 @@
+import { mergeHistoryPins } from "../../../public/assets/conversation-tools.mjs";
+import { withManagedProviders } from "../managed-providers";
+import { requestJson, DataLimitError, MiB } from "../limits";
 import { NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { mergeMemory, readStoreRaw, readStore, writeStore } from "../workspace-store";
 import { resolveWorkspace } from "../accounts";
 import {
@@ -8,7 +12,6 @@ import {
   writeImages,
   deleteImages,
 } from "../imagemap";
-import { withAuthCookie } from "../access";
 import { withStoreLock } from "../storelock";
 
 /**
@@ -29,9 +32,10 @@ const privateResult = (data: any) => NextResponse.json(data, {
   headers: { "Cache-Control": "private, no-store", Vary: "Cookie, Authorization, X-AIChat-Scope" },
 });
 
-function settingsFor(scope: string, settings: any) {
-  if (scope === "legacy" || !settings || typeof settings !== "object") return settings;
-  const { accessCode, ...personal } = settings;
+function personalSettings(settings: any, previous?: any) {
+  if (!settings || typeof settings !== "object") return settings;
+  const { accessCode, historyPins, ...personal } = settings;
+  if (historyPins || previous?.historyPins) personal.historyPins = mergeHistoryPins(previous?.historyPins, historyPins);
   return personal;
 }
 
@@ -46,7 +50,12 @@ export async function GET(req: Request) {
   if (wantImages) {
     const ids = wantImages.split(",").slice(0, 50);
     // 先查文件；老数据兼容：文件没有再查 store 内联
-    const out = await readImages(dir, ids);
+    let out: Record<string, string>;
+    try { out = await readImages(dir, ids); }
+    catch (err) {
+      if (err instanceof DataLimitError) return NextResponse.json({ error: err.message }, { status: 413 });
+      throw err;
+    }
     const missing = ids.filter((id) => out[id] == null);
     if (missing.length) {
       const store = await readStoreRaw(dir);
@@ -60,6 +69,25 @@ export async function GET(req: Request) {
 
   const store = await withStoreLock(() => readStore(dir), dir);
 
+  // A tab coming back into view only needs chat history. Keep credentials, personal
+  // notes and the other tab's current selection out of this response.
+  if (url.searchParams.get("history") === "1") {
+    const payload = JSON.stringify({
+      conversations: Array.isArray(store?.conversations)
+        ? store.conversations.filter((c: any) => c && !c.ephemeral)
+        : [],
+      deleted: store?.deleted || {},
+      historyPins: store?.settings?.historyPins || {},
+    });
+    const etag = '"' + createHash("sha256").update(workspace.scope).update(payload).digest("hex") + '"';
+    const headers = {
+      ETag: etag, "Cache-Control": "private, no-store", Vary: "Cookie, Authorization, X-AIChat-Scope",
+      "Content-Type": "application/json; charset=utf-8",
+    };
+    if (req.headers.get("if-none-match") === etag) return new NextResponse(null, { status: 304, headers });
+    return new NextResponse(payload, { headers });
+  }
+
   const convId = url.searchParams.get("conv");
   if (convId) {
     const conv =
@@ -69,20 +97,24 @@ export async function GET(req: Request) {
 
   // ?light=1：不含图片 dataURL，只带 id 清单（启动同步必经，顺手种 cookie 供 EventSource 用）
   if (url.searchParams.get("light")) {
-    return withAuthCookie(privateResult({ ...(store || {}), imageIds: await listImageIds(dir) }), req);
+    return privateResult({ ...await withManagedProviders(store || {}, workspace.scope), imageIds: await listImageIds(dir) });
   }
 
   // 全量（旧客户端兼容）：图片从文件装配
-  if (store) store.images = await readAllImages(dir);
-  return privateResult(store ?? {});
+  try { if (store) store.images = await readAllImages(dir); }
+  catch (err) {
+    if (err instanceof DataLimitError) return NextResponse.json({ error: "附件较多，请分批读取附件" }, { status: 413 });
+    throw err;
+  }
+  return privateResult(await withManagedProviders(store ?? {}, workspace.scope));
 }
 
 export async function POST(req: Request) {
   const workspace = await resolveWorkspace(req);
   if (workspace instanceof Response) return workspace;
-  const { dir, scope } = workspace;
+  const { dir } = workspace;
   try {
-    const body = await req.json();
+    const body = await requestJson(req, 64 * MiB);
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return NextResponse.json({ error: "bad body" }, { status: 400 });
     }
@@ -92,7 +124,7 @@ export async function POST(req: Request) {
         const store = (await readStore(dir)) || {};
 
         // 只有客户端会改的字段：直接以客户端为准
-        if (body.settings) store.settings = settingsFor(scope, body.settings);
+        if (body.settings) store.settings = personalSettings(body.settings, store.settings);
         if (Array.isArray(body.providers)) store.providers = body.providers;
         if (body.memory) store.memory = mergeMemory(store.memory || {}, body.memory);
         if ("currentId" in body) store.currentId = body.currentId;
@@ -110,10 +142,8 @@ export async function POST(req: Request) {
         );
         for (const c of Array.isArray(body.conversations) ? body.conversations : []) {
           if (!c?.id) continue;
-          if ((store.deleted[c.id] || 0) > (c.updatedAt || 0)) {
-            byId.delete(c.id);
-            continue;
-          }
+          // Skip the stale incoming item without deleting a newer copy of the same ID.
+          if ((store.deleted[c.id] || 0) > (c.updatedAt || 0)) continue;
           const old = byId.get(c.id);
           if (!old || (c.updatedAt || 0) >= (old.updatedAt || 0)) byId.set(c.id, c);
         }
@@ -129,14 +159,26 @@ export async function POST(req: Request) {
           await writeImages(dir, body.images);
         }
         if (Array.isArray(body.deletedImages) && body.deletedImages.length) {
-          await deleteImages(dir, body.deletedImages);
+          // An older tab may not know about a branch that still needs these files.
+          const used = new Set<string>();
+          for (const conv of store.conversations) {
+            for (const m of Array.isArray(conv.messages) ? conv.messages : []) {
+              for (const img of Array.isArray(m?.images) ? m.images : []) {
+                if (img?.id) { used.add(img.id); used.add(img.id + ":t"); }
+              }
+              for (const file of Array.isArray(m?.attachments) ? m.attachments : []) {
+                if (file?.id) used.add(file.id);
+              }
+            }
+          }
+          await deleteImages(dir, body.deletedImages.filter((id: string) => !used.has(id)));
         }
 
         store.updatedAt = Date.now();
         await writeStore(dir, store);
         return { ok: true, updatedAt: store.updatedAt, ...(body.memory ? { memory: store.memory } : {}) };
       }, dir);
-      return withAuthCookie(privateResult(result), req);
+      return privateResult(result);
     }
 
     // 传统全量写入（服务器为空时的首次迁移）：图片落文件，不进 store.json
@@ -145,12 +187,12 @@ export async function POST(req: Request) {
       if (images && typeof images === "object" && !Array.isArray(images)) {
         await writeImages(dir, images);
       }
-      if (rest.settings) rest.settings = settingsFor(scope, rest.settings);
+      if (rest.settings) rest.settings = personalSettings(rest.settings, (await readStoreRaw(dir))?.settings);
       await writeStore(dir, { ...rest, updatedAt: body.updatedAt || Date.now() });
     }, dir);
-    return withAuthCookie(NextResponse.json({ ok: true }), req);
+    return NextResponse.json({ ok: true });
   } catch (e) {
-    return NextResponse.json({ error: String(e) }, { status: 500 });
+    return NextResponse.json({ error: e instanceof DataLimitError ? e.message : "无法保存工作区" }, { status: e instanceof DataLimitError ? 413 : e instanceof SyntaxError ? 400 : 500 });
   }
 }
 

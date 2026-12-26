@@ -1,3 +1,4 @@
+import { DataLimitError, MiB } from "./limits";
 import { mergePersonalNotes } from "../../public/assets/personal-notes.mjs";
 import { promises as fs } from "fs";
 import path from "path";
@@ -17,7 +18,9 @@ export async function writeStore(dir: string, store: any) {
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, "store.json");
   const tmp = uniqueTmp(file);
-  await fs.writeFile(tmp, JSON.stringify(store), { mode: 0o600 });
+  const payload = JSON.stringify(store);
+  if (Buffer.byteLength(payload) > 64 * MiB) throw new DataLimitError("聊天记录超过 64 MiB，请导出后清理");
+  await fs.writeFile(tmp, payload, { mode: 0o600 });
   await fs.rename(tmp, file);
 }
 

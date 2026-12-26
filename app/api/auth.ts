@@ -1,48 +1,25 @@
 import { NextRequest } from "next/server";
 import { getServerSideConfig } from "../config/server";
-import { checkAccess } from "./access";
 import { checkOverrideUrl, sameProviderBase } from "./safeurl";
 import { ACCESS_CODE_PREFIX, ModelProvider, ANTHROPIC_BASE_URL, GEMINI_BASE_URL, OPENAI_BASE_URL } from "../constant";
-
-function getIP(req: NextRequest) {
-  let ip = req.ip ?? req.headers.get("x-real-ip");
-  const forwardedFor = req.headers.get("x-forwarded-for");
-
-  if (!ip && forwardedFor) {
-    ip = forwardedFor.split(",").at(0) ?? "";
-  }
-
-  return ip;
-}
-
-function parseApiKey(bearToken: string) {
-  const token = bearToken.trim().replaceAll("Bearer ", "").trim();
-  const isApiKey = !token.startsWith(ACCESS_CODE_PREFIX);
-
-  return {
-    accessCode: isApiKey ? "" : token.slice(ACCESS_CODE_PREFIX.length),
-    apiKey: isApiKey ? token : "",
-  };
-}
 
 export function auth(req: NextRequest, modelProvider: ModelProvider) {
   const authToken = req.headers.get("Authorization") ?? "";
 
   // check if it is openai api key or user token
-  const { accessCode, apiKey } = parseApiKey(authToken);
+  const nativeKey = modelProvider === ModelProvider.GeminiPro ? req.headers.get("x-goog-api-key") : modelProvider === ModelProvider.Claude ? req.headers.get("x-api-key") : "";
+  const token = (nativeKey || authToken).replace(/^Bearer\s+/i, "").trim();
+  const apiKey = token.startsWith(ACCESS_CODE_PREFIX) ? "" : token;
 
   const serverConfig = getServerSideConfig();
-  // 不要打印访问码明文/完整哈希集合：docker 日志会留档，访问码是全站唯一门禁
-  console.log("[User IP] ", getIP(req));
-  console.log("[Time] ", new Date().toLocaleString());
+  // Account authentication happens at both route entry points. Site access codes
+  // are registration credentials and must never be sent to a provider.
+  if (apiKey) req.headers.set("Authorization", "Bearer " + apiKey);
+  else req.headers.delete("Authorization");
 
-  if (!apiKey && !checkAccess(req)) {
-    return {
-      error: true,
-      msg: !accessCode ? "empty access code" : "wrong access code",
-    };
+  if (apiKey && [ModelProvider.Ernie, ModelProvider.Hunyuan].includes(modelProvider)) {
+    return { error: true, msg: "此服务商使用站点签名凭据", status: 400 };
   }
-
   if (serverConfig.hideUserApiKey && !!apiKey) {
     return {
       error: true,
@@ -58,21 +35,18 @@ export function auth(req: NextRequest, modelProvider: ModelProvider) {
       ? serverConfig.anthropicUrl || serverConfig.baseUrl || ANTHROPIC_BASE_URL
       : modelProvider === ModelProvider.GeminiPro
         ? serverConfig.googleUrl || GEMINI_BASE_URL
-        : serverConfig.baseUrl || OPENAI_BASE_URL;
+        : req.nextUrl.pathname.startsWith("/api/azure/") ? serverConfig.azureUrl || "" : serverConfig.baseUrl || OPENAI_BASE_URL;
     if (!sameProviderBase(override, expected)) return { error: true, msg: "自定义服务商需要单独填写 API Key", status: 401 };
   }
 
-  // if user does not provide an api key, inject system api key
+  if (apiKey && !override) {
+    const canonical = modelProvider === ModelProvider.Claude ? ANTHROPIC_BASE_URL
+      : modelProvider === ModelProvider.GeminiPro ? GEMINI_BASE_URL
+      : modelProvider === ModelProvider.GPT && !req.nextUrl.pathname.startsWith("/api/azure/") ? OPENAI_BASE_URL : "";
+    if (canonical) req.headers.set("x-override-base-url", canonical);
+  }
+  // Site-funded requests resolve their credentials independently of the incoming headers.
   if (!apiKey) {
-    const serverConfig = getServerSideConfig();
-
-    // const systemApiKey =
-    //   modelProvider === ModelProvider.GeminiPro
-    //     ? serverConfig.googleApiKey
-    //     : serverConfig.isAzure
-    //     ? serverConfig.azureApiKey
-    //     : serverConfig.apiKey;
-
     let systemApiKey: string | undefined;
 
     switch (modelProvider) {
@@ -88,6 +62,9 @@ export function auth(req: NextRequest, modelProvider: ModelProvider) {
       case ModelProvider.Doubao:
         systemApiKey = serverConfig.bytedanceApiKey;
         break;
+      case ModelProvider.Hunyuan:
+        if (!serverConfig.tencentSecretId || !serverConfig.tencentSecretKey) return { error: true, msg: "服务商凭据尚未配置", status: 503 };
+        return { error: false };
       case ModelProvider.Ernie:
         systemApiKey = serverConfig.baiduApiKey;
         break;
@@ -98,8 +75,7 @@ export function auth(req: NextRequest, modelProvider: ModelProvider) {
         systemApiKey = serverConfig.moonshotApiKey;
         break;
       case ModelProvider.Iflytek:
-        systemApiKey =
-          serverConfig.iflytekApiKey + ":" + serverConfig.iflytekApiSecret;
+        if (serverConfig.iflytekApiKey && serverConfig.iflytekApiSecret) systemApiKey = serverConfig.iflytekApiKey + ":" + serverConfig.iflytekApiSecret;
         break;
       case ModelProvider.DeepSeek:
         systemApiKey = serverConfig.deepseekApiKey;
@@ -113,9 +89,11 @@ export function auth(req: NextRequest, modelProvider: ModelProvider) {
       case ModelProvider.SiliconFlow:
         systemApiKey = serverConfig.siliconFlowApiKey;
         break;
+      case ModelProvider["302.AI"]:
+        systemApiKey = serverConfig.ai302ApiKey;
+        break;
       case ModelProvider.GPT:
-      default:
-        if (req.nextUrl.pathname.includes("azure/deployments")) {
+        if (req.nextUrl.pathname.startsWith("/api/azure/")) {
           systemApiKey = serverConfig.azureApiKey;
         } else {
           systemApiKey = serverConfig.apiKey;
@@ -126,7 +104,7 @@ export function auth(req: NextRequest, modelProvider: ModelProvider) {
       console.log("[Auth] use system api key");
       req.headers.set("Authorization", `Bearer ${systemApiKey}`);
     } else {
-      console.log("[Auth] admin did not provide an api key");
+      return { error: true, msg: "服务商凭据尚未配置", status: 503 };
     }
   } else {
     console.log("[Auth] use user api key");

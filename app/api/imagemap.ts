@@ -1,3 +1,4 @@
+import { DataLimitError, MiB } from "./limits";
 import { promises as fs } from "fs";
 import path from "path";
 import { uniqueTmp } from "./storelock";
@@ -26,13 +27,15 @@ export async function listImageIds(dir: string): Promise<string[]> {
 
 export async function readImages(dir: string, ids: string[]): Promise<Record<string, string>> {
   const out: Record<string, string> = Object.create(null);
-  await Promise.all(
-    ids.map(async (id) => {
-      try {
-        out[id] = await fs.readFile(fileOf(dir, id), "utf8");
-      } catch {}
-    }),
-  );
+  let bytes = 0;
+  for (const id of new Set(ids)) {
+    try {
+      const file = fileOf(dir, id);
+      bytes += (await fs.stat(file)).size;
+      if (bytes > 64 * MiB) throw new DataLimitError("本次附件读取超过 64 MiB，请分批读取");
+      out[id] = await fs.readFile(file, "utf8");
+    } catch (err) { if (err instanceof DataLimitError) throw err; }
+  }
   return out;
 }
 
@@ -42,8 +45,23 @@ export async function readAllImages(dir: string): Promise<Record<string, string>
 
 export async function writeImages(dir: string, map: Record<string, string>) {
   await fs.mkdir(path.join(dir, "images"), { recursive: true });
-  for (const [id, data] of Object.entries(map)) {
-    if (typeof data !== "string") continue;
+  const previous = await listImageIds(dir);
+  const files = new Set(previous);
+  const entries = Object.entries(map).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  let total = 0;
+  for (const [id, data] of entries) {
+    if (!id || id.length > 180 || id === "." || id === "..") throw new DataLimitError("附件编号无效");
+    const size = Buffer.byteLength(data);
+    if (size > 40 * MiB) throw new DataLimitError("单个附件超过 40 MiB");
+    files.add(id); total += size;
+  }
+  if (files.size > 4096) throw new DataLimitError("每个账号最多保存 4096 个附件");
+  for (const id of previous) {
+    if (typeof map[id] !== "string" || !Object.hasOwn(map, id)) total += (await fs.stat(fileOf(dir, id))).size;
+    if (total > 256 * MiB) throw new DataLimitError("附件总量超过 256 MiB");
+  }
+  if (total > 256 * MiB) throw new DataLimitError("附件总量超过 256 MiB");
+  for (const [id, data] of entries) {
     const f = fileOf(dir, id);
     const tmp = uniqueTmp(f);
     await fs.writeFile(tmp, data, { mode: 0o600 });

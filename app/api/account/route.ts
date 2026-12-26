@@ -1,4 +1,5 @@
-import { withAuthCookie } from "../access";
+import { NextResponse } from "next/server";
+import { requestJson, DataLimitError } from "../limits";
 import { accountResponse, changeAccount, errorResponse, identity, isSameSiteWrite } from "../accounts";
 
 export async function GET(req: Request) {
@@ -13,12 +14,12 @@ export async function POST(req: Request) {
   }
   let body: unknown;
   try {
-    body = await req.json();
-  } catch {
+    body = await requestJson(req, 16384);
+  } catch (err) {
+    if (err instanceof DataLimitError) return NextResponse.json({ error: err.message }, { status: 413 });
     return errorResponse("请求体必须是 JSON", 400);
   }
-  const response = await changeAccount(req, body);
-  return response.ok ? withAuthCookie(response, req) : response;
+  return changeAccount(req, body);
 }
 
 export const runtime = "nodejs";

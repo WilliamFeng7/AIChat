@@ -3,8 +3,8 @@ const hintKey = "cgpt.workspace.v1";
 let account = null;
 let changing = false;
 
-export const workspaceId = () => account?.id || "legacy";
-const key = (name) => account ? `cgpt.account.${account.id}.${name}` : name;
+export const workspaceId = () => account?.id || "guest";
+const key = (name) => `cgpt.account.${workspaceId()}.${name}`;
 const volatileCache = new Map();
 let storageWarning = false;
 export const workspaceStorage = {
@@ -57,16 +57,18 @@ export async function initializeIdentity() {
     account = data.account;
     remember(account);
   } catch {
-    account = hint();
+    account = null;
   } finally {
     clearTimeout(deadline);
   }
+  if (!account) { location.replace("/"); return false; }
   window.addEventListener("storage", (e) => {
-    if (e.key === hintKey && (hint()?.id || "legacy") !== workspaceId()) reloadWorkspace();
+    if (e.key === hintKey && (hint()?.id || "guest") !== workspaceId()) reloadWorkspace();
   });
   window.addEventListener("pageshow", (e) => {
     if (e.persisted) reloadWorkspace();
   });
+  return true;
 }
 
 function reloadWorkspace() {
@@ -88,7 +90,7 @@ export async function workspaceFetch(url, options = {}) {
   return res;
 }
 
-export function mountAccountSettings({ accessHeaders, beforeChange }) {
+export function mountAccountSettings({ beforeChange }) {
   const settings = document.querySelector("#settings-note");
   const row = document.createElement("section");
   row.className = "set-section account-section";
@@ -96,102 +98,27 @@ export function mountAccountSettings({ accessHeaders, beforeChange }) {
     <strong class="set-row-label"></strong><span class="set-row-desc"></span></div>
     <button type="button" id="account-action" class="ghost-btn small"></button></div>`;
   settings.after(row);
-  const name = account?.username || "共享空间";
+  const name = account.username;
   row.querySelector("strong").textContent = name;
-  row.querySelector(".set-row-desc").textContent = account
-    ? "你的对话、附件和个人记忆会随账号同步。" : "原有对话保存在这里。登录后可进入自己的空间。";
+  row.querySelector(".set-row-desc").textContent = "对话、附件和记忆随账号同步。";
   const sidebar = document.querySelector("#btn-settings");
   sidebar.querySelector(".user-name").textContent = name;
-  sidebar.querySelector(".user-sub").textContent = account ? "个人空间与设置" : "登录与设置";
-  const avatar = sidebar.querySelector(".avatar");
-  if (avatar && account) avatar.textContent = Array.from(name)[0].toUpperCase();
-
-  const dialog = document.createElement("dialog");
-  dialog.className = "identity-dialog";
-  dialog.setAttribute("aria-labelledby", "identity-heading");
-  dialog.innerHTML = `<form id="identity-form">
-    <header><h2 id="identity-heading"></h2><button type="button" class="icon-btn" data-close aria-label="关闭">×</button></header>
-    <p class="identity-description"></p>
-    <div data-fields>
-      <label>用户名<input name="username" required minlength="2" maxlength="40" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
-      <label>密码<input name="password" type="password" maxlength="128" autocomplete="current-password" required></label>
-      <label data-site-code>站点访问码<input name="siteCode" type="password" autocomplete="off"></label>
-    </div>
-    <div role="alert" class="identity-error"></div>
-    <button type="submit" class="primary-btn"></button>
-    <button type="button" class="identity-link" data-switch></button>
-  </form>`;
-  document.body.append(dialog);
-  const form = dialog.querySelector("form");
-  const err = dialog.querySelector(".identity-error");
-  const submit = form.querySelector('[type="submit"]');
-  const switchBtn = form.querySelector("[data-switch]");
-  const fields = form.querySelector("[data-fields]");
-  const siteLabel = form.querySelector("[data-site-code]");
-  let action = "login";
-  let fromGate = false;
-  const renderForm = (next) => {
-    action = next;
-    const registering = action === "register", logout = action === "logout";
-    err.textContent = "";
-    dialog.querySelector("h2").textContent = logout ? "退出当前账号？" : registering ? "创建个人账号" : "登录个人账号";
-    dialog.querySelector("p").textContent = logout ? "退出后将回到共享空间。下次登录可继续自己的对话。" :
-      registering ? "从一个空白的个人空间开始。原有对话保留在共享空间。" : "继续你的对话，使用自己的附件和记忆。";
-    fields.hidden = logout;
-    form.elements.username.disabled = logout;
-    form.elements.password.disabled = logout;
-    form.elements.password.autocomplete = registering ? "new-password" : "current-password";
-    form.elements.password.minLength = registering ? 8 : 1;
-    form.elements.password.placeholder = registering ? "至少 8 个字符" : "";
-    siteLabel.hidden = !(fromGate && !logout);
-    form.elements.siteCode.disabled = siteLabel.hidden;
-    switchBtn.hidden = logout;
-    switchBtn.textContent = registering ? "已有账号，去登录" : "还没有账号？创建账号";
-    submit.textContent = logout ? "退出账号" : registering ? "创建账号" : "登录";
-  };
-  const open = (gate = false) => {
-    fromGate = gate;
-    form.reset();
-    renderForm(account ? "logout" : "login");
-    dialog.showModal();
-    if (!account) form.elements.username.focus();
-  };
-  const btn = row.querySelector("#account-action");
-  btn.textContent = account ? "退出账号" : "登录 / 注册";
-  btn.addEventListener("click", () => open());
-  const gateBtn = document.createElement("button");
-  gateBtn.className = "identity-link";
-  gateBtn.type = "button";
-  gateBtn.textContent = "登录个人账号";
-  gateBtn.addEventListener("click", () => open(true));
-  if (!account) document.querySelector("#auth-gate-form").append(gateBtn);
-  form.querySelector("[data-close]").onclick = () => dialog.close();
-  dialog.addEventListener("close", () => form.reset());
-  switchBtn.onclick = () => renderForm(action === "login" ? "register" : "login");
-  form.onsubmit = async (ev) => {
-    ev.preventDefault();
-    err.textContent = "";
-    submit.disabled = true;
-    switchBtn.disabled = true;
+  sidebar.querySelector(".user-sub").textContent = "账号与设置";
+  sidebar.querySelector(".avatar").textContent = Array.from(name)[0].toUpperCase();
+  const btn = row.querySelector("button");
+  btn.textContent = "退出登录";
+  btn.onclick = async () => {
+    btn.disabled = true;
     try {
       await beforeChange();
-      const headers = { ...accessHeaders(), "Content-Type": "application/json" };
-      if (!siteLabel.hidden && form.elements.siteCode.value.trim()) headers.Authorization = "Bearer nk-" + form.elements.siteCode.value.trim();
-      const body = { action };
-      if (action !== "logout") {
-        body.username = form.elements.username.value.trim();
-        body.password = form.elements.password.value;
-      }
-      const res = await workspaceFetch("/api/account", { method: "POST", headers, body: JSON.stringify(body) });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.needCode ? "请输入正确的站点访问码。" : (data.error || "账号操作失败，请重试。"));
-      remember(data.account);
-      reloadWorkspace();
-    } catch (e) {
-      err.textContent = e instanceof TypeError ? "暂时连不上服务器，请检查网络后重试。" : e.message;
-    } finally {
-      submit.disabled = false;
-      switchBtn.disabled = false;
+      const res = await workspaceFetch("/api/account", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "logout" }) });
+      if (!res.ok) throw new Error();
+      remember(null);
+      location.replace("/");
+    } catch {
+      row.querySelector(".set-row-desc").textContent = "退出失败，请检查连接后重试。";
+      btn.disabled = false;
     }
   };
 }

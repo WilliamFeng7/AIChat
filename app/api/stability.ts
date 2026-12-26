@@ -1,3 +1,4 @@
+import { providerResponseHeaders } from "./safeurl";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSideConfig } from "@/app/config/server";
 import { ModelProvider, STABILITY_BASE_URL } from "@/app/constant";
@@ -84,7 +85,7 @@ export async function handle(
   try {
     const res = await fetch(fetchUrl, fetchOptions);
     // to prevent browser prompt for credentials
-    const newHeaders = new Headers(res.headers);
+    const newHeaders = providerResponseHeaders(res);
     newHeaders.delete("www-authenticate");
     // to disable nginx buffering
     newHeaders.set("X-Accel-Buffering", "no");

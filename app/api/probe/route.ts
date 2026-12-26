@@ -1,3 +1,5 @@
+import { requestJson, DataLimitError } from "../limits";
+import { requireAccount } from "../accounts";
 /**
  * POST /api/probe —— 服务商 / 模型检测
  *
@@ -10,12 +12,11 @@
  * 3. 这个模型收不收图片（确认过的纯文本名单，名单外一律按收处理）
  *
  * 请求体：{ baseURL?, type?, name?, model? }
- * 鉴权：访问码
+ * 鉴权：已登录账号的 HttpOnly 会话 cookie。
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSideConfig } from "@/app/config/server";
-import { accessDenied, checkAccess, withAuthCookie } from "../access";
 import { checkOverrideUrl } from "../safeurl";
 import { checkWithRetry } from "../ccswitch/reachability";
 import {
@@ -36,12 +37,14 @@ function defaultBaseFor(type: string): string {
 }
 
 export async function POST(req: NextRequest) {
-  if (!checkAccess(req)) return accessDenied();
+  const account = await requireAccount(req);
+  if (account instanceof Response) return account;
 
   let payload: any;
   try {
-    payload = await req.json();
-  } catch {
+    payload = await requestJson(req, 32768);
+  } catch (err) {
+    if (err instanceof DataLimitError) return NextResponse.json({ error: err.message }, { status: 413 });
     return NextResponse.json({ error: "请求体必须是 JSON" }, { status: 400 });
   }
 
@@ -89,8 +92,7 @@ export async function POST(req: NextRequest) {
     : null;
   const vision = resolveImageInputCapability(model, declared);
 
-  return withAuthCookie(
-    NextResponse.json({
+  return NextResponse.json({
       reach,
       reasoning: cfg
         ? {
@@ -121,10 +123,8 @@ export async function POST(req: NextRequest) {
             matchedModel: entry?.m ?? null,
           }
         : null,
-    }),
-    req,
-  );
+    });
 }
 
-export const runtime = "edge";
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

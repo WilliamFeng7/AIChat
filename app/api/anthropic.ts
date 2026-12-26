@@ -1,3 +1,4 @@
+import { providerFetch } from "./outbound";
 import { getServerSideConfig } from "@/app/config/server";
 import {
   ANTHROPIC_BASE_URL,
@@ -6,7 +7,6 @@ import {
   ServiceProvider,
   ModelProvider,
 } from "@/app/constant";
-import { prettyObject } from "@/app/utils/format";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "./auth";
 import { isModelNotavailableInServer } from "@/app/utils/model";
@@ -58,7 +58,7 @@ export async function handle(
     return response;
   } catch (e) {
     console.error("[Anthropic] ", e);
-    return NextResponse.json(prettyObject(e));
+    return NextResponse.json({ error: "服务商请求失败" }, { status: 502 });
   }
 }
 
@@ -175,7 +175,7 @@ async function request(req: NextRequest) {
   try {
     const res = jsonBody
       ? await sendWithRectify(fetchUrl, fetchOptions, jsonBody, "anthropic")
-      : await fetch(fetchUrl, fetchOptions);
+      : await providerFetch(fetchUrl, fetchOptions);
 
     // console.log(
     //   "[Anthropic response]",

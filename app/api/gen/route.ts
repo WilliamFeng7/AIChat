@@ -1,17 +1,22 @@
+import { accountProvider, managedId } from "../managed-providers";
+import { requestJson, DataLimitError, MiB } from "../limits";
+import { isModelNotavailableInServer } from "../../utils/model";
+import { ServiceProvider } from "../../constant";
 import { NextResponse } from "next/server";
 import { readStore, writeStore } from "../workspace-store";
 import { resolveWorkspace, Workspace } from "../accounts";
 import { checkOverrideUrl } from "../safeurl";
 import { getServerSideConfig } from "../../config/server";
 import { writeImages, readImages } from "../imagemap";
-import { withAuthCookie } from "../access";
 import { withStoreLock } from "../storelock";
 import {
   normalizeOpenAIBody,
   normalizeAnthropicBody,
   normalizeResponsesBody,
 } from "../ccswitch/normalize";
-import { sendWithRectify } from "../ccswitch/relay";
+import { teachingCompletion, ChatProviderError } from "../teaching-completion";
+import type { SearchTrace } from "../web-research";
+import { figureGuide, compactHistory } from "../../../public/assets/figure-spec.mjs";
 import { isConfirmedTextOnlyModel } from "../ccswitch/capabilities";
 
 /**
@@ -20,7 +25,7 @@ import { isConfirmedTextOnlyModel } from "../ccswitch/capabilities";
  * POST /api/gen           启动生成 { convId, providerId, model, effort, systemPrompt, searchInfo }
  *                         无痕模式 { inline:true, provider:{type,baseURL,apiKey}, messages:[已解析] }（不读写 store）
  * POST /api/gen {stop}    中断 { stop:true, convId }
- * GET  /api/gen?convId=   SSE 快照流（350ms 全量快照，终态后关闭）
+ * GET  /api/gen?convId=   SSE，支持首次快照、增量正文和最终快照
  * GET  /api/gen?active=1  正在运行的任务列表（页面加载时重新挂载用）
  */
 
@@ -39,12 +44,14 @@ type GenRun = {
   reasoning: string;
   usage: Usage | null;
   error: { status: number; message: string } | null;
-  searchInfo: any;
+  searchInfo: SearchTrace | null;
+  searchRevision: number;
   abort: AbortController;
   seq: number; // 快照版本号，SSE 按它增量推送
   startedAt: number;
   finishedAt?: number;
   inline: boolean; // 无痕：不读写 store
+  replacement?: { index:number; original:unknown };
   providerType: string;
 };
 
@@ -65,15 +72,21 @@ function writeBack(run: GenRun) {
     const conv = store.conversations.find((c: any) => c.id === run.convId);
     if (!conv) return; // 会话已被删除
     conv.messages = conv.messages || [];
-    conv.messages.push({
+    const reply = {
       role: "assistant",
       model: run.model,
       providerId: run.providerId,
       content: run.content,
-      reasoning: run.reasoning,
       ...(run.searchInfo ? { search: run.searchInfo } : {}),
-    });
-    conv.updatedAt = Date.now();
+    };
+    if (run.replacement) {
+      const { index, original } = run.replacement;
+      if (conv.messages.length !== index + 1 || !sameMsg(conv.messages[index], original)) {
+        throw new Error("Conversation changed during regeneration");
+      }
+      conv.messages[index] = reply;
+    } else conv.messages.push(reply);
+    conv.updatedAt = Math.max(Date.now(), (Number(conv.updatedAt) || 0) + 1);
     if (run.usage) conv.lastUsage = run.usage;
     store.updatedAt = Date.now(); // 让其他浏览器按 updatedAt 拉到新数据
     await writeStore(run.workspace.dir, store);
@@ -104,7 +117,7 @@ function resolveMessages(messages: any[], imagesMap: Record<string, string>) {
     }
     if (!m.images?.length) {
       // 空消息（失败/中断残留）不进请求：严格提供商会 400
-      if (content.trim()) out.push({ role: m.role, content });
+      if (content.trim()) out.push({ role: m.role, content, ...(m.role === "assistant" && m.search ? {search:m.search} : {}) });
       continue;
     }
     const images: any[] = [];
@@ -260,73 +273,6 @@ function upstreamHeaders(type: string, key: string): Record<string, string> {
   return { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
 }
 
-/* ---------------- 流解析（与前端 parseStreamJson 同逻辑） ---------------- */
-
-function parseStreamJson(type: string, json: any) {
-  if (type === "anthropic") {
-    if (json.type === "content_block_delta") {
-      const d = json.delta || {};
-      if (d.type === "text_delta") return { content: d.text || "" };
-      if (d.type === "thinking_delta") return { reasoning: d.thinking || "" };
-      if (d.type === "signature_delta") return {};
-    }
-    if (json.type === "message_start" && json.message?.usage) {
-      return { usage: { prompt: json.message.usage.input_tokens || 0, completion: 0 } };
-    }
-    if (json.type === "message_delta" && json.usage) {
-      return { usage: { completion: json.usage.output_tokens || 0, _merge: true } };
-    }
-    return {};
-  }
-
-  if (type === "google") {
-    const parts = json.candidates?.[0]?.content?.parts || [];
-    let reasoning = "",
-      content = "";
-    for (const part of parts) {
-      if (part.thought) reasoning += part.text || "";
-      else content += part.text || "";
-    }
-    const out: any = {};
-    if (reasoning) out.reasoning = reasoning;
-    if (content) out.content = content;
-    if (json.usageMetadata) {
-      out.usage = {
-        prompt: json.usageMetadata.promptTokenCount || 0,
-        completion: json.usageMetadata.candidatesTokenCount || 0,
-      };
-    }
-    return out;
-  }
-
-  if (type === "openai_responses") {
-    // Responses SSE 事件名对应 cc-switch codex_responses_sse.rs
-    const t = json.type || "";
-    if (t === "response.output_text.delta") return { content: json.delta || "" };
-    if (t === "response.reasoning_summary_text.delta") return { reasoning: json.delta || "" };
-    if (t === "response.completed" || t === "response.incomplete") {
-      const u = json.response?.usage;
-      return u
-        ? { usage: { prompt: u.input_tokens || 0, completion: u.output_tokens || 0 } }
-        : {};
-    }
-    return {};
-  }
-
-  // openai 兼容（Chat Completions）
-  const delta = json.choices?.[0]?.delta || json.choices?.[0]?.message || {};
-  const out: any = {};
-  if (delta.reasoning_content) out.reasoning = delta.reasoning_content;
-  if (delta.content) out.content = delta.content;
-  if (json.usage) {
-    out.usage = {
-      prompt: json.usage.prompt_tokens || 0,
-      completion: json.usage.completion_tokens || 0,
-    };
-  }
-  return out;
-}
-
 /* ---------------- 生成执行 ---------------- */
 
 async function executeRun(
@@ -338,81 +284,28 @@ async function executeRun(
   let finalStatus: GenRun["status"] = "done";
   try {
     console.log("[Gen] start", run.convId, req.url);
-    // 报错后按上游报错整流重试一次（cc-switch forwarder 的 rectifier 路径）
-    const res = await sendWithRectify(
-      req.url,
-      { method: "POST", headers: req.headers, signal: run.abort.signal, redirect: "error" },
-      req.body,
-      run.providerType === "anthropic" ? "anthropic" : "openai",
-    );
-
-    if (!res.ok) {
-      const errText = await res.text();
-      let msg = errText.slice(0, 600);
-      try {
-        const j = JSON.parse(errText);
-        msg = j?.error?.message || j?.error?.msg || j?.message || j?.msg || msg;
-      } catch {}
-      run.error = { status: res.status, message: msg };
+    await teachingCompletion({ type:run.providerType, ...req, signal:run.abort.signal,
+      onText: chunk => { run.content += chunk; run.seq++; },
+      onReasoning: chunk => { run.reasoning += chunk; run.seq++; },
+      onUsage: usage => { run.usage = usage; run.seq++; },
+      onSearch: trace => { run.searchInfo = trace; run.searchRevision++; run.seq++; },
+    });
+    finalStatus = run.abort.signal.aborted ? "stopped" : "done";
+    if (finalStatus === "done" && !run.content.trim()) {
       finalStatus = "error";
-    } else {
-      const reader = res.body!.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-        for (const line of lines) {
-          const t = line.trim();
-          if (!t.startsWith("data:")) continue;
-          const data = t.slice(5).trim();
-          if (data === "[DONE]") continue;
-          let json: any;
-          try {
-            json = JSON.parse(data);
-          } catch {
-            continue;
-          }
-          const d = parseStreamJson(run.providerType, json);
-          let changed = false;
-          if (d.reasoning) {
-            run.reasoning += d.reasoning;
-            changed = true;
-          }
-          if (d.content) {
-            run.content += d.content;
-            changed = true;
-          }
-          if (d.usage) {
-            if (d.usage._merge && run.usage) {
-              run.usage.completion = d.usage.completion;
-            } else if (d.usage._merge) {
-              run.usage = { prompt: 0, completion: d.usage.completion };
-            } else {
-              run.usage = { prompt: d.usage.prompt || 0, completion: d.usage.completion || 0 };
-            }
-            changed = true;
-          }
-          if (changed) run.seq++;
-        }
-      }
-      finalStatus = run.abort.signal.aborted ? "stopped" : "done";
+      run.error = {status:502, message:"模型没有返回正文，请重新生成。"};
     }
   } catch (e: any) {
     if (run.abort.signal.aborted || e?.name === "AbortError") {
       finalStatus = "stopped";
     } else {
       finalStatus = "error";
-      run.error = { status: 0, message: String(e).slice(0, 300) };
+      run.error = { status: e instanceof ChatProviderError ? e.status : 0, message: String(e?.message || e).slice(0, 600) };
     }
   } finally {
     clearTimeout(timeout);
     // 完成/手动停止/中途出错且有内容 → 先写回 store，再向客户端亮终态
-    if (!run.inline && (run.content || run.reasoning)) {
+    if (!run.inline && (run.content || run.searchInfo) && (!run.replacement || finalStatus === "done")) {
       try {
         await writeBack(run);
       } catch {
@@ -444,8 +337,9 @@ export async function POST(req: Request) {
   if (workspace instanceof Response) return workspace;
   let body: any;
   try {
-    body = await req.json();
-  } catch {
+    body = await requestJson(req, 64 * MiB);
+  } catch (err) {
+    if (err instanceof DataLimitError) return NextResponse.json({ error: err.message }, { status: 413 });
     return NextResponse.json({ error: "bad body" }, { status: 400 });
   }
   if (!body || typeof body !== "object") {
@@ -467,17 +361,25 @@ export async function POST(req: Request) {
   const existing = runs.get(key);
   if (requestId && pending && pending.requestId === requestId) return (await pending.response).clone();
   if (requestId && existing?.requestId === requestId) {
-    return withAuthCookie(NextResponse.json({ ok: true }), req);
+    return NextResponse.json({ ok: true });
   }
   if (pending || existing?.status === "running") {
     return NextResponse.json({ error: "该会话已有正在进行的生成" }, { status: 409 });
   }
+
+  const busy = [...runs.values()].filter(r => r.status === "running");
+  const own = busy.filter(r => r.workspace.scope === workspace.scope).length +
+    [...starting.keys()].filter(id => id.startsWith(workspace.scope + ":")).length;
+  if (own >= 12 || busy.length + starting.size >= 128) return NextResponse.json({ error: "同时生成的对话过多，请稍后重试" }, { status: 429 });
 
   const abort = new AbortController();
   const response = startGeneration(req, body, convId, workspace, key, abort, requestId);
   starting.set(key, { abort, requestId, response });
   try {
     return await response;
+  } catch (err) {
+    if (err instanceof DataLimitError) return NextResponse.json({ error: err.message }, { status: 413 });
+    throw err;
   } finally {
     starting.delete(key);
   }
@@ -491,6 +393,7 @@ async function startGeneration(req: Request, body: any, convId: string, workspac
   const systemPrompt = String(body.systemPrompt || "");
   let messages: any[] = [];
   let provider: any = null;
+  let replacement: GenRun["replacement"];
 
   if (body.inline) {
     // 无痕模式：消息与服务商整体随请求带来，不读写 store
@@ -503,7 +406,7 @@ async function startGeneration(req: Request, body: any, convId: string, workspac
 
       // 客户端随请求带来会话快照 + 本会话图片子集：先 upsert 进 store，
       // 生成不依赖全量同步是否完成（发完即生成，不会被全量推送卡住）
-      if (body.conv && body.conv.id === convId) {
+      if (body.replaceLast !== true && body.conv && body.conv.id === convId) {
         s.deleted = s.deleted || {};
         const tomb = s.deleted[convId] || 0;
         if ((body.conv.updatedAt || 0) >= tomb) {
@@ -553,6 +456,17 @@ async function startGeneration(req: Request, body: any, convId: string, workspac
     // 确认为纯文本的模型 → 剥离图片。名单外一律 fail-open（照发），与 cc-switch
     // model_capabilities.rs 同口径：猜错不如让上游如实报错。
     let msgs = Array.isArray(conv.messages) ? conv.messages : [];
+    // Keep the last saved response until a successful replacement is ready. A retry
+    // from another tab may already have changed this conversation.
+    if (body.replaceLast === true) {
+      const local = body.conv?.messages;
+      if (!Array.isArray(local) || local.length !== msgs.length || msgs.at(-1)?.role !== "assistant" ||
+          msgs.at(-2)?.role !== "user" || !sameMsg(local.at(-1), msgs.at(-1)) || !sameMsg(local.at(-2), msgs.at(-2))) {
+        return NextResponse.json({ error: "这轮对话已在其他窗口更新，请刷新历史对话后重试。" }, { status: 412 });
+      }
+      replacement = { index: msgs.length - 1, original: msgs.at(-1) };
+      msgs = msgs.slice(0, -1);
+    }
     if (isConfirmedTextOnlyModel(model) && msgs.some((m: any) => m.images?.length)) {
       msgs = msgs.map((m: any) =>
         m.images?.length
@@ -578,12 +492,23 @@ async function startGeneration(req: Request, body: any, convId: string, workspac
   }
 
   if (!model) return NextResponse.json({ error: "missing model" }, { status: 400 });
-  if (!messages.length) {
+  if (!messages.length || messages.length > 4096 || messages.some(m => !m || typeof m !== "object" || !["user", "assistant", "system", "tool"].includes(m.role))) {
     return NextResponse.json({ error: "没有可发送的消息内容" }, { status: 400 });
   }
 
+  const providerId = body.providerId || provider.id;
+  if (managedId(providerId)) {
+    const managed = await accountProvider(workspace.scope, providerId);
+    if (!managed) return NextResponse.json({ error: "未授权使用此服务商" }, { status: 403 });
+    provider = managed;
+  }
   const pType = provider.type || "openai";
-  const url = upstreamUrl(pType, provider.baseURL, model);
+  const vendor = pType === "anthropic" ? ServiceProvider.Anthropic : pType === "google" ? ServiceProvider.Google : ServiceProvider.OpenAI;
+  if (!provider.apiKey && (serverConfig.customModels || serverConfig.disableGPT4) && isModelNotavailableInServer(serverConfig.customModels || "", model, [vendor, model])) {
+    return NextResponse.json({ error: "此模型未对当前站点开放" }, { status: 403 });
+  }
+  const personalDefault = pType === "google" ? "https://generativelanguage.googleapis.com" : pType === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com";
+  const url = upstreamUrl(pType, provider.baseURL || (provider.apiKey ? personalDefault : undefined), model);
   const guardError = checkOverrideUrl(url);
   if (guardError) return NextResponse.json({ error: guardError }, { status: 400 });
   // Never forward a configured server credential to a different provider endpoint.
@@ -603,20 +528,23 @@ async function startGeneration(req: Request, body: any, convId: string, workspac
     reasoning: "",
     usage: null,
     error: null,
-    searchInfo: body.searchInfo || null,
+    searchInfo: null,
+    searchRevision: 0,
     abort,
     seq: 0,
     startedAt: Date.now(),
     inline: !!body.inline,
+    replacement,
     providerType: pType,
   };
-  runs.set(runKey, run);
 
   const identity = {
     name: String(provider.name || ""),
-    baseUrl: String(provider.baseURL || ""),
+    baseUrl: String(provider.baseURL || url),
   };
-  const reqBody = buildRequestBody(pType, model, messages, effort, systemPrompt, identity);
+  const history = compactHistory(messages);
+  const reqBody = buildRequestBody(pType, model, history, effort, [figureGuide(history), systemPrompt].filter(Boolean).join("\n\n"), identity);
+  runs.set(runKey, run);
   // 不 await：后台跑，浏览器通过 GET 快照流跟踪
   executeRun(run, {
     url,
@@ -624,7 +552,7 @@ async function startGeneration(req: Request, body: any, convId: string, workspac
     body: reqBody,
   });
 
-  return withAuthCookie(NextResponse.json({ ok: true }), req);
+  return NextResponse.json({ ok: true });
 }
 
 function snapshotOf(run: GenRun) {
@@ -651,13 +579,14 @@ export async function GET(req: Request) {
     cleanup();
     const list = [...runs.values()]
       .filter((r) => r.workspace.scope === workspace.scope && r.status === "running" && !r.inline)
-      .map((r) => ({ convId: r.convId, requestId: r.requestId, model: r.model, providerId: r.providerId, status: r.status }));
-    return withAuthCookie(NextResponse.json(list, { headers: { "Cache-Control": "private, no-store" } }), req);
+      .map((r) => ({ convId: r.convId, requestId: r.requestId, model: r.model, providerId: r.providerId, status: r.status, ...(r.replacement ? { replaceLast:true } : {}) }));
+    return NextResponse.json(list, { headers: { "Cache-Control": "private, no-store" } });
   }
 
   const convId = url.searchParams.get("convId") || "";
   const run = runs.get(workspace.scope + ":" + convId);
   const encoder = new TextEncoder();
+  const incremental = url.searchParams.get("stream") === "delta";
 
   const timers: { iv?: ReturnType<typeof setInterval>; ka?: ReturnType<typeof setInterval> } = {};
   const stream = new ReadableStream({
@@ -674,24 +603,40 @@ export async function GET(req: Request) {
         } catch {}
         return;
       }
-      let lastSeq = -1;
+      let lastSeq = -1, lastSearch = -1, sent = 0;
+      let wasThinking = false;
+      const finish = () => {
+        if (timers.iv) clearInterval(timers.iv);
+        if (timers.ka) clearInterval(timers.ka);
+        ctrl.close();
+      };
       const push = () => {
         if (run.seq === lastSeq) return;
-        const search = lastSeq === -1 && run.searchInfo ? { searchInfo: run.searchInfo } : {};
+        const initial = lastSeq < 0;
+        const terminal = run.status !== "running";
+        const changed = lastSearch !== run.searchRevision;
+        const search = changed && run.searchInfo ? { searchInfo: run.searchInfo } : {};
+        lastSearch = run.searchRevision;
         lastSeq = run.seq;
-        send({ ...snapshotOf(run), ...search });
+        if (!incremental) {
+          send({ ...snapshotOf(run), ...search });
+        } else {
+          // Do not transmit draft reasoning or resend the entire answer on each update.
+          const thinking = Boolean(run.reasoning && !run.content);
+          if (!initial && !terminal && !changed && sent === run.content.length && wasThinking === thinking) return;
+          send({
+            convId: run.convId, requestId: run.requestId, model: run.model, providerId: run.providerId,
+            status: run.status, thinking, usage: run.usage, error: run.error, ...search,
+            ...(initial || terminal ? { content: run.content } : { offset: sent, delta: run.content.slice(sent) }),
+          });
+          sent = run.content.length;
+          wasThinking = thinking;
+        }
+        if (terminal) finish();
       };
       push();
-      timers.iv = setInterval(() => {
-        push();
-        if (run.status !== "running") {
-          if (timers.iv) clearInterval(timers.iv);
-          if (timers.ka) clearInterval(timers.ka);
-          try {
-            ctrl.close();
-          } catch {}
-        }
-      }, 350);
+      if (run.status !== "running") return;
+      timers.iv = setInterval(push, incremental ? 56 : 350);
       timers.ka = setInterval(() => {
         try {
           ctrl.enqueue(encoder.encode(": ka\n\n"));

@@ -93,9 +93,9 @@ const attempts = limits.__accountLimits ||= { pending: 0, names: new Map() };
 
 export async function changeAccount(req: Request, body: any) {
   const action = body?.action;
-  const expected = req.headers.get("x-aichat-scope") || "legacy";
+  const expected = req.headers.get("x-aichat-scope") || "guest";
   const { account } = await identity(req);
-  if (expected !== (account?.id || "legacy")) return scopeChanged(false);
+  if (expected !== (account?.id || "guest")) return scopeChanged(false);
   const oldToken = readCookie(req, COOKIE);
   if (action === "logout") {
     if (oldToken) await withStoreLock(async () => {
@@ -107,7 +107,7 @@ export async function changeAccount(req: Request, body: any) {
     return accountResponse(req, null, "");
   }
   if (action !== "register" && action !== "login") return errorResponse("未知账号操作", 400);
-  if (!checkAccess(req)) return accessDenied();
+  if (action === "register" && !checkAccess(req)) return accessDenied();
   const username = typeof body.username === "string" ? body.username.trim().normalize("NFKC") : "";
   const password = body.password;
   if (username.length < 2 || username.length > 40 || /[\u0000-\u001f\u007f]/u.test(username)) {
@@ -162,17 +162,23 @@ export async function changeAccount(req: Request, body: any) {
 
 export type Workspace = { scope: string; dir: string };
 
-export async function resolveWorkspace(req: Request): Promise<Workspace | NextResponse> {
-  if (!checkAccess(req)) return accessDenied();
+export async function requireAccount(req: Request): Promise<Account | NextResponse> {
   if (req.method !== "GET" && !isSameSiteWrite(req)) return errorResponse("请求来源无效", 403);
-  const { account, expired } = await identity(req);
-  const scope = account?.id || "legacy";
+  const { account } = await identity(req);
+  if (!account) return NextResponse.json({ error: "请先登录", loginRequired: true, scopeChanged: true }, {
+    status: 401, headers: { "Cache-Control": "private, no-store", Vary: "Cookie" },
+  });
   const expected = req.headers.get("x-aichat-scope") ?? new URL(req.url).searchParams.get("scope");
-  // Old clients have no scope and only understand the shared workspace.
-  if (expired || (expected ?? "legacy") !== scope) {
-    return scopeChanged(expired);
-  }
-  return { scope, dir: account ? path.join(ROOT, "users", account.id) : ROOT };
+  if (expected && expected !== account.id) return scopeChanged(false);
+  return account;
+}
+
+export async function resolveWorkspace(req: Request): Promise<Workspace | NextResponse> {
+  const account = await requireAccount(req);
+  if (account instanceof Response) return account;
+  const expected = req.headers.get("x-aichat-scope") ?? new URL(req.url).searchParams.get("scope");
+  if (expected !== account.id) return scopeChanged(false);
+  return { scope: account.id, dir: path.join(ROOT, "users", account.id) };
 }
 
 function scopeChanged(expired: boolean) {

@@ -1,7 +1,8 @@
+import { testSession } from "./session.mjs";
 // 并发压力测试：验证 store.json 写锁在高并发下不丢数据
 const BASE = process.env.TEST_BASE || "http://127.0.0.1:3199";
 const CODE = process.env.TEST_CODE || "test-access-code";
-const AUTH = { Authorization: `Bearer nk-${CODE}` };
+const AUTH = await testSession(BASE, CODE, "并发回归");
 const JSONH = { "Content-Type": "application/json" };
 const uid = () => Math.random().toString(36).slice(2, 10);
 const jpost = (p, b) => fetch(BASE + p, { method: "POST", headers: { ...JSONH, ...AUTH }, body: JSON.stringify(b), signal: AbortSignal.timeout(30000) }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => null) }));

@@ -1,8 +1,8 @@
+import { providerFetch } from "./outbound";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "./auth";
 import { getServerSideConfig } from "@/app/config/server";
 import { ApiPath, GEMINI_BASE_URL, ModelProvider } from "@/app/constant";
-import { prettyObject } from "@/app/utils/format";
 import { checkOverrideUrl, providerResponseHeaders } from "./safeurl";
 
 const serverConfig = getServerSideConfig();
@@ -56,7 +56,7 @@ export async function handle(
     return response;
   } catch (e) {
     console.error("[Google] ", e);
-    return NextResponse.json(prettyObject(e));
+    return NextResponse.json({ error: "服务商请求失败" }, { status: 502 });
   }
 }
 
@@ -138,7 +138,7 @@ async function request(req: NextRequest, apiKey: string) {
   };
 
   try {
-    const res = await fetch(fetchUrl, fetchOptions);
+    const res = await providerFetch(fetchUrl, fetchOptions);
     // to prevent browser prompt for credentials
     const newHeaders = providerResponseHeaders(res);
     // to disable nginx buffering

@@ -1,3 +1,5 @@
+import { providerFetch } from "../outbound";
+import { boundedText } from "../limits";
 /**
  * 模型列表获取服务
  *
@@ -15,6 +17,7 @@
 
 export interface FetchedModel {
   id: string;
+  displayName?: string;
   ownedBy?: string;
 }
 
@@ -191,7 +194,7 @@ function redactModelFetchErrorBody(body: string, secrets: string[]): string {
 
 interface ModelsResponseShape {
   // OpenAI 兼容 / Anthropic：data[]；智谱 Responses 接口：models[]（用 slug 当 id）
-  data?: Array<{ id?: string; owned_by?: string }>;
+  data?: Array<{ id?: string; name?: string; display_name?: string; owned_by?: string }>;
   models?: Array<{ slug?: string; name?: string; id?: string }>;
 }
 
@@ -208,7 +211,9 @@ export async function fetchModels(opts: {
   /** 每条候选发起前的校验钩子（用于 SSRF 白名单），返回错误串表示拒绝 */
   guard?: (url: string) => string | null;
 }): Promise<FetchedModel[]> {
-  const candidates = buildModelsUrlCandidates(
+  const google = opts.apiFormat === "google" || opts.apiFormat === "google-generative-ai";
+  const googleBase = opts.baseUrl.trim().replace(/\/+$/, "").replace(/\/v1(?:beta)?$/, "");
+  const candidates = google && !opts.modelsUrlOverride ? [googleBase + "/v1beta/models"] : buildModelsUrlCandidates(
     opts.baseUrl,
     opts.isFullUrl ?? false,
     opts.modelsUrlOverride,
@@ -231,7 +236,7 @@ export async function fetchModels(opts: {
 
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await providerFetch(url, {
         method: "GET",
         headers,
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -246,17 +251,21 @@ export async function fetchModels(opts: {
     if (response.ok) {
       let resp: ModelsResponseShape;
       try {
-        resp = (await response.json()) as ModelsResponseShape;
+        resp = (JSON.parse(await boundedText(response, 2 * 1024 * 1024))) as ModelsResponseShape;
       } catch (e: any) {
         throw new Error(`Failed to parse response: ${e?.message || e}`);
       }
 
       const models: FetchedModel[] = Array.isArray(resp.data)
         ? resp.data
-            .map((m) => ({ id: m.id || "", ownedBy: m.owned_by }))
+            .map((m) => {
+              const name = m.display_name || m.name;
+              return { id: m.id || "", ownedBy: m.owned_by,
+                ...(typeof name === "string" && name.trim() ? { displayName: name.trim().slice(0, 128) } : {}) };
+            })
             .filter((m) => !!m.id)
         : (resp.models || [])
-            .map((m) => ({ id: m.slug || m.id || m.name || "" }))
+            .map((m) => ({ id: google ? (m.name || "").replace(/^models\//, "") : (m.slug || m.id || m.name || "") }))
             .filter((m) => !!m.id);
 
       models.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -264,7 +273,7 @@ export async function fetchModels(opts: {
     }
 
     const body = redactModelFetchErrorBody(
-      await response.text().catch(() => ""),
+      await boundedText(response, 16384),
       knownSecrets,
     );
 

@@ -11,6 +11,10 @@ const publicRoot = new URL("../public/", import.meta.url);
 const providers = ["a", "b"].map((id) => ({
   id, name: "Provider " + id, type: "openai", models: [{ id: "model-" + id, enabled: true }],
 }));
+const deepSeek = {
+  id: "ds-fixture", name: "DeepSeek", baseURL: "https://api.deepseek.com/v1", type: "openai",
+  models: [{id:"deepseek-flash", enabled:true}, {id:"deepseek-v4-pro", enabled:true}],
+};
 const conversations = providers.map((p) => ({
   id: p.id, providerId: p.id, model: p.models[0].id, title: "Chat " + p.id,
   updatedAt: 10, createdAt: 10, titleManual: true, memoryCursor: 2,
@@ -26,23 +30,23 @@ async function runCase(startNewChat) {
   page.on("pageerror", (error) => pageErrors.push(error.message));
   const snapshot = {
     currentId: "b", conversations: structuredClone(conversations), updatedAt: 50,
-    settings, providers, imageIds: [], memory: { enabled: false, version: 2, files: {} },
+    settings, providers: [...providers, deepSeek], imageIds: [], memory: { enabled: false, version: 2, files: {} },
   };
   let releaseSync;
   const syncGate = new Promise((resolve) => { releaseSync = resolve; });
   let request;
   await page.addInitScript(({ conversations, settings, providers }) => {
-    localStorage.setItem("cgpt.conversations.v1", JSON.stringify(conversations));
-    localStorage.setItem("cgpt.settings.v1", JSON.stringify(settings));
-    localStorage.setItem("cgpt.providers.v1", JSON.stringify(providers));
-    localStorage.setItem("cgpt.currentId", "a");
-    localStorage.setItem("cgpt.authOk", "1");
-  }, { conversations, settings, providers });
+    localStorage.setItem("cgpt.account.ui-fixture.cgpt.conversations.v1", JSON.stringify(conversations));
+    localStorage.setItem("cgpt.account.ui-fixture.cgpt.settings.v1", JSON.stringify(settings));
+    localStorage.setItem("cgpt.account.ui-fixture.cgpt.providers.v1", JSON.stringify(providers));
+    localStorage.setItem("cgpt.account.ui-fixture.cgpt.currentId", "a");
+    localStorage.setItem("cgpt.account.ui-fixture.cgpt.authOk", "1");
+  }, { conversations, settings, providers: [...providers, deepSeek] });
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     const json = (data) => route.fulfill({ json: data });
-    if (url.pathname === "/api/account") return json({ account: null });
+    if (url.pathname === "/api/account") return json({ account: {id:"ui-fixture", username:"测试用户"} });
     if (url.pathname === "/api/config") return json({ needCode: false, defaultModel: "model-a" });
     if (url.pathname === "/api/store") {
       if (url.searchParams.has("light")) { await syncGate; return json(snapshot); }
@@ -94,6 +98,33 @@ async function runCase(startNewChat) {
     assert.equal(request.providerId, "a");
     assert.equal(request.model, "model-a");
     assert.equal(request.convId === "a", !startNewChat);
+    if (startNewChat) {
+      await page.locator("#model-btn").click();
+      await page.locator("#model-menu .menu-item").filter({hasText:"DEEPSEEK V4.1 FLASH"}).click();
+      assert.equal(await page.locator("#model-name").textContent(), "DEEPSEEK V4.1 FLASH");
+      await page.setViewportSize({width:375,height:780});
+      if (await page.locator("#sidebar:not(.collapsed)").count()) await page.locator("#btn-close-sidebar").click();
+      await page.locator("#effort-btn").click();
+      const effort = page.getByRole("menu",{name:"思考力度"});
+      assert.equal(await effort.locator(".menu-title").textContent(), "DEEPSEEK V4.1 FLASH");
+      assert.deepEqual(await effort.locator("button > span").allTextContents(), ["默认","NONE","LOW","HIGH","MAX"]);
+      const bounds = await effort.boundingBox();
+      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 375 && bounds.y >= 0);
+      if (process.env.UI_SCREENSHOT_DIR) await effort.screenshot({path:process.env.UI_SCREENSHOT_DIR + "/effort-menu.png"});
+      await effort.locator('[data-effort="low"]').click();
+      assert.equal(await page.locator("#effort-label").textContent(), "思考：LOW");
+      await page.locator("#effort-btn").focus();
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await effort.locator('[aria-checked="true"]').getAttribute("data-effort"), "low");
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator("#effort-btn").getAttribute("aria-expanded"), "false");
+      await page.locator("#input").fill("Verify the selected model and effort.");
+      const sent = page.waitForRequest(r => r.url().endsWith("/api/gen") && r.method() === "POST");
+      await page.locator("#btn-send").click();
+      const payload = (await sent).postDataJSON();
+      assert.deepEqual([payload.model,payload.effort], ["deepseek-flash","low"]);
+      console.log("PASS uppercase DeepSeek menu, mobile bounds, keyboard selection and lowercase request IDs");
+    }
     assert.deepEqual(pageErrors, []);
   } finally {
     releaseSync();

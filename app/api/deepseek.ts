@@ -1,3 +1,4 @@
+import { providerResponseHeaders } from "./safeurl";
 import { getServerSideConfig } from "@/app/config/server";
 import {
   DEEPSEEK_BASE_URL,
@@ -5,7 +6,6 @@ import {
   ModelProvider,
   ServiceProvider,
 } from "@/app/constant";
-import { prettyObject } from "@/app/utils/format";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/app/api/auth";
 import { isModelNotavailableInServer } from "@/app/utils/model";
@@ -34,7 +34,7 @@ export async function handle(
     return response;
   } catch (e) {
     console.error("[DeepSeek] ", e);
-    return NextResponse.json(prettyObject(e));
+    return NextResponse.json({ error: "服务商请求失败" }, { status: 502 });
   }
 }
 
@@ -112,7 +112,7 @@ async function request(req: NextRequest) {
     const res = await fetch(fetchUrl, fetchOptions);
 
     // to prevent browser prompt for credentials
-    const newHeaders = new Headers(res.headers);
+    const newHeaders = providerResponseHeaders(res);
     newHeaders.delete("www-authenticate");
     // to disable nginx buffering
     newHeaders.set("X-Accel-Buffering", "no");

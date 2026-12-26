@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>登录 · AIChat</title>
+  <script>if (new URLSearchParams(location.search).has("trial")) document.documentElement.classList.add("restoring-trial");</script>
+  <link rel="stylesheet" href="/assets/motion.css">
+  <link rel="stylesheet" href="/assets/entry.css?v=20261213b">
+  <link rel="stylesheet" href="/assets/answer-markdown.css?v=20261213b">
+<link rel="stylesheet" href="/assets/figures.css?v=20261213b">
+  <script src="/assets/entry.js?v=20261213b" type="module"></script>
+</head>
+<body>
+  <header class="masthead">
+    <a class="brand" href="/" aria-label="AIChat 首页"><span class="brand-sign" aria-hidden="true"></span>AIChat</a>
+    <a href="/" id="return-login" hidden>返回登录</a>
+  </header>
+  <main class="entry-main" id="entry">
+    <section class="entry-panel" aria-labelledby="entry-title">
+      <h1 id="entry-title">登录账号</h1>
+      <p class="alternate"><span id="account-prompt">还没有账号？</span><button id="switch-mode" type="button">创建账号</button></p>
+      <form id="entry-form">
+        <label for="username">用户名</label>
+        <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="2" maxlength="40" required>
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="128" required>
+        <div id="invite-field" hidden><label for="invite">注册邀请码</label><input id="invite" name="invite" type="password" autocomplete="off" maxlength="256"></div>
+        <p id="entry-error" class="error" role="alert" hidden></p>
+        <button id="submit-auth" class="primary" type="submit">登录</button>
+      </form>
+      <div class="trial-choice">
+        <button id="start-trial" class="secondary" type="button">试用 3 轮对话</button>
+      </div>
+      <noscript>请启用 JavaScript 以登录或开始试用。</noscript>
+    </section>
+  </main>
+  <main id="trial" class="trial-main" hidden>
+    <header class="trial-heading"><h1>试用对话</h1><span id="quota" role="status"></span></header>
+    <div id="turns" role="log" aria-label="试用聊天记录" aria-live="polite"></div>
+    <div class="trial-controls">
+      <form id="trial-form">
+        <label class="visually-hidden" for="trial-message">试用消息</label>
+        <textarea id="trial-message" rows="2" maxlength="2000" placeholder="输入消息…" required></textarea>
+        <button type="submit" class="primary" id="trial-send">发送</button>
+      </form>
+      <p id="trial-error" class="error" role="alert" hidden></p>
+      <div id="trial-end" hidden><span>三轮试用已用完。</span><a class="primary" href="/">登录继续</a></div>
+    </div>
+  </main>
+</body>
+</html>

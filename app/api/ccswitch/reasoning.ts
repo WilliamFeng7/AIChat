@@ -24,6 +24,7 @@
  */
 
 import { CODEX_CATALOG, type CodexCatalogRow, type CodexCatalogModelRow } from "./codex-catalog";
+import { deepSeekEffort, deepSeekLevels, isOfficialDeepSeekModel } from "../../../public/assets/model-info.mjs";
 
 export interface ReasoningConfig {
   /** 该平台/模型是否有「思考开关」 */
@@ -174,6 +175,13 @@ export function resolveReasoningConfig(
   const name = (providerName || "").toLowerCase();
   const base = (baseUrl || "").toLowerCase();
   const mdl = (model || "").toLowerCase();
+
+  if (isOfficialDeepSeekModel(baseUrl, mdl)) {
+    return {
+      supportsThinking: true, supportsEffort: true, thinkingParam: "thinking",
+      effortParam: "reasoning_effort", effortValueMode: "deepseek_official", effortLevels: deepSeekLevels,
+    };
+  }
 
   const row = findCatalogRow(providerName, baseUrl);
   // 该模型在目录里声明的合法档位（如 kimi-k3 = low|high|max、glm-5.2 = high|max）
@@ -342,6 +350,10 @@ export function mapReasoningEffort(
   if (!e || e === "none" || e === "off" || e === "disabled") return null;
 
   switch (mode || "passthrough") {
+    case "deepseek_official": {
+      const level = deepSeekEffort(e);
+      return level === "default" ? null : level;
+    }
     case "deepseek":
       return ["max", "xhigh", "ultra"].includes(e) ? "max" : "high";
 

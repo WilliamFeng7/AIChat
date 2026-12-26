@@ -1,3 +1,4 @@
+import { providerFetch } from "../outbound";
 /**
  * 供应商连通性检查（reachability）
  *
@@ -74,13 +75,14 @@ async function probeReachability(
   if (customUserAgent) headers["user-agent"] = customUserAgent;
 
   try {
-    const res = await fetch(url, {
+    const res = await providerFetch(url, {
       method: "GET",
       headers,
       signal: AbortSignal.timeout(timeoutMs),
       redirect: "manual",
       cache: "no-store",
     });
+    await res.body?.cancel();
     return { httpStatus: res.status };
   } catch (e: any) {
     const name = e?.name || "";

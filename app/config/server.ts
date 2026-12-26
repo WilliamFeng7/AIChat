@@ -118,14 +118,6 @@ function getApiKey(keys?: string) {
   const apiKeys = apiKeyEnvVar.split(",").map((v) => v.trim());
   const randomIndex = Math.floor(Math.random() * apiKeys.length);
   const apiKey = apiKeys[randomIndex];
-  if (apiKey) {
-    // 只打印脱敏前缀，完整 Key 不进日志
-    const masked = apiKey.length > 8 ? `${apiKey.slice(0, 6)}…(${apiKey.length})` : "***";
-    console.log(
-      `[Server Config] using ${randomIndex + 1} of ${apiKeys.length} api key - ${masked}`,
-    );
-  }
-
   return apiKey;
 }
 

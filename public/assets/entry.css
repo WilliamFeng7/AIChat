@@ -1,0 +1,86 @@
+:root {
+  color-scheme: light;
+  --paper: #fff; --ink: #171717; --secondary: #5c5c5c; --line: #d2d2d2;
+  --surface: #f5f5f5; --action: #171717; --on-action: #fff;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-synthesis: none;
+}
+@media (prefers-color-scheme:dark) {
+  :root { color-scheme:dark; --paper:#141414; --ink:#f5f5f5; --secondary:#b8b8b8; --line:#535353;
+    --surface:#242424; --action:#efefef; --on-action:#151515; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin:0; background:var(--paper); color:var(--ink); min-height:100svh; -webkit-font-smoothing:antialiased; }
+button,input,textarea,a { font:inherit; }
+button,a { -webkit-tap-highlight-color:transparent; }
+button { cursor:pointer; }
+a { color:inherit; }
+:focus-visible { outline:2px solid var(--ink); outline-offset:3px; }
+.masthead { min-height:80px; padding:16px max(5vw,24px); display:flex; align-items:center; justify-content:space-between; }
+.brand { display:inline-flex; align-items:center; gap:9px; min-height:44px; text-decoration:none; font-size:23px;
+  line-height:1; font-weight:680; letter-spacing:-1.25px; }
+.brand-sign { position:relative; display:inline-block; width:25px; height:21px; border:2px solid currentColor; border-radius:7px 7px 7px 2px; }
+.brand-sign::after { content:""; display:block; width:10px; height:2px; margin:6px auto 0; background:currentColor; border-radius:2px; }
+#return-login,.alternate button { color:var(--ink); text-underline-offset:4px; text-decoration:underline; }
+#return-login { font-size:14px; padding-block:13px; }
+.entry-main { min-height:calc(100svh - 80px); display:grid; align-content:center; justify-items:center; padding:24px 24px clamp(56px,11vh,135px); }
+.entry-panel { width:min(100%,360px); }
+h1,p { margin:0; }
+h1 { font-size:clamp(32px,4vw,40px); line-height:1.22; letter-spacing:-.055em; font-weight:650; }
+.alternate { margin:8px 0 23px; color:var(--secondary); font-size:14px; line-height:1.5; }
+.alternate button { border:0; background:none; padding:0 4px; min-height:44px; font-weight:600; }
+label { display:block; margin:18px 0 7px; font-size:14px; font-weight:580; }
+input,textarea { background:var(--paper); color:var(--ink); width:100%; border:1px solid var(--line); border-radius:8px; font-size:16px; }
+input { min-height:48px; padding:10px 13px; }
+input:focus,textarea:focus { outline:2px solid var(--ink); outline-offset:1px; }
+.primary,.secondary { border-radius:8px; min-height:48px; padding:11px 18px; font-weight:590; display:inline-flex;
+  align-items:center; justify-content:center; text-decoration:none; }
+.primary { background:var(--action); color:var(--on-action); border:1px solid var(--action); }
+.secondary { color:var(--ink); background:var(--paper); border:1px solid var(--line); }
+.primary:hover { opacity:.86; } .secondary:hover { background:var(--surface); }
+button:disabled { opacity:.55; cursor:wait; }
+#submit-auth { width:100%; margin-top:24px; }
+.error { color:var(--ink); padding:10px 12px; border-left:2px solid var(--ink); background:var(--surface);
+  font-size:14px; line-height:1.5; margin-top:14px; }
+.trial-choice { border-top:1px solid var(--line); margin-top:28px; padding-top:20px; display:flex; align-items:center;
+  justify-content:space-between; gap:10px; color:var(--secondary); font-size:14px; }
+.trial-choice button { width:100%; min-height:46px; }
+.trial-main { width:min(100% - 40px,680px); margin:auto; min-height:calc(100svh - 80px); display:flex; flex-direction:column; padding:clamp(16px,5vh,48px) 0 max(24px,env(safe-area-inset-bottom)); }
+.trial-heading { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; }
+.trial-heading h1 { font-size:28px; }
+#quota { font-size:14px; color:var(--secondary); font-variant-numeric:tabular-nums; }
+#turns { flex:1; padding:28px 0 10px; }
+.empty-prompt { color:var(--secondary); margin:clamp(16px,12vh,130px) auto 0; text-align:center; font-size:18px; }
+.turn { margin:0 0 20px; line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; }
+.turn.question { background:var(--surface); border-radius:16px 16px 4px 16px; padding:9px 15px; width:fit-content; max-width:85%; margin-left:auto; text-wrap:pretty; }
+.trial-controls { position:sticky; bottom:0; padding:12px 0 max(8px,env(safe-area-inset-bottom)); background:var(--paper); }
+#trial-form { display:flex; align-items:end; gap:12px; border:1px solid var(--line); border-radius:14px; padding:10px; }
+#trial-form:focus-within { border-color:var(--ink); }
+#trial-message { flex:1; min-width:0; border:0; padding:5px; resize:vertical; line-height:1.5; min-height:52px; max-height:30vh; }
+#trial-message:focus { outline:0; }
+#trial-send { min-height:44px; }
+#trial-end { border-top:1px solid var(--line); padding-top:16px; display:flex; align-items:center; justify-content:space-between; }
+.visually-hidden { position:absolute; width:1px;height:1px; overflow:hidden; clip-path:inset(50%); }
+@media (max-width:600px) {
+  .masthead { min-height:64px; padding:10px max(20px,env(safe-area-inset-left)); }
+  .entry-main,.trial-main { min-height:calc(100svh - 64px); }
+  .entry-main { padding-bottom:max(42px,8vh); }
+}
+@media (max-height:560px) { .entry-main { padding-block:16px 30px; } }
+
+
+html.restoring-trial #entry { visibility: hidden; }
+.primary, .secondary, .alternate button, #return-login, input, textarea, #trial-form {
+  transition: background-color var(--motion-feedback) ease-out, border-color var(--motion-feedback) ease-out,
+    color var(--motion-feedback) ease-out, opacity var(--motion-feedback) ease-out;
+}
+.primary:not(:disabled):active { opacity: .76; }
+.secondary:not(:disabled):active { background-color: var(--surface); border-color: var(--secondary); }
+.turn-enter { animation: chat-arrive var(--motion-enter) var(--ease-enter); }
+.error:not([hidden]) { animation: chat-fade var(--motion-feedback) ease-out; }
+
+.trial-pending .trial-prose:empty::before {
+  content: "正在回复"; color: var(--secondary); font-size: 13px;
+}
+.trial-pending .web-activity + .trial-prose:empty::before { content: none; }

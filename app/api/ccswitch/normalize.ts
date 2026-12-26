@@ -17,6 +17,7 @@ import {
   thinkingCannotBeDisabled,
   appendBeta,
 } from "./reasoning";
+import { deepSeekEffort, isOfficialDeepSeekModel } from "../../../public/assets/model-info.mjs";
 
 export interface ProviderIdentity {
   /** 供应商显示名（参与平台判定） */
@@ -115,6 +116,17 @@ export function normalizeAnthropicBody(body: any, provider: ProviderIdentity): a
   const lower = model.toLowerCase();
   const requested = takeRequestedEffort(body);
 
+  if (isOfficialDeepSeekModel(provider.baseUrl, lower) && requested) {
+    const level = deepSeekEffort(requested);
+    if (level === "default") return body;
+    delete body.reasoning_effort;
+    delete body.reasoning;
+    body.thinking = { type: level === "none" ? "disabled" : "enabled" };
+    if (level === "none") delete body.output_config;
+    else body.output_config = { ...body.output_config, effort: level };
+    return body;
+  }
+
   // haiku 系不走思考优化，原样放行
   if (lower.includes("haiku")) return body;
 
@@ -187,7 +199,13 @@ export function normalizeResponsesBody(body: any, provider: ProviderIdentity): a
     body.max_output_tokens = RESPONSES_MIN_MAX_OUTPUT_TOKENS;
   }
 
-  if (!requested || OFF_VALUES.has(requested)) return body;
+  if (!requested) return body;
+  if (isOfficialDeepSeekModel(provider.baseUrl, model)) {
+    const level = deepSeekEffort(requested);
+    if (level !== "default") body.reasoning = { effort: level };
+    return body;
+  }
+  if (OFF_VALUES.has(requested)) return body;
 
   // 档位仍按「平台 × 模型」映射 / 钳制，只是写到 reasoning.effort 上
   const cfg = resolveReasoningConfig(provider.name, provider.baseUrl, model);

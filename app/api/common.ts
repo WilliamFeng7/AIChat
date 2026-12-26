@@ -1,3 +1,4 @@
+import { providerFetch } from "./outbound";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSideConfig } from "../config/server";
 import { OPENAI_BASE_URL, ServiceProvider } from "../constant";
@@ -12,7 +13,7 @@ const serverConfig = getServerSideConfig();
 export async function requestOpenai(req: NextRequest) {
   const controller = new AbortController();
 
-  const isAzure = req.nextUrl.pathname.includes("azure/deployments");
+  const isAzure = req.nextUrl.pathname.startsWith("/api/azure/");
 
   var authValue,
     authHeaderName = "";
@@ -174,7 +175,7 @@ export async function requestOpenai(req: NextRequest) {
   try {
     const res = jsonBody
       ? await sendWithRectify(fetchUrl, fetchOptions, jsonBody, "openai")
-      : await fetch(fetchUrl, fetchOptions);
+      : await providerFetch(fetchUrl, fetchOptions);
 
     // Extract the OpenAI-Organization header from the response
     const openaiOrganizationHeader = res.headers.get("OpenAI-Organization");

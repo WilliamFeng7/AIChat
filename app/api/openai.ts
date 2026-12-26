@@ -10,7 +10,6 @@ interface OpenAIListModelResponse {
 
 import { getServerSideConfig } from "@/app/config/server";
 import { ModelProvider, OpenaiPath } from "@/app/constant";
-import { prettyObject } from "@/app/utils/format";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "./auth";
 import { requestOpenai } from "./common";
@@ -47,6 +46,9 @@ export async function handle(
 
   const subpath = params.path.join("/");
 
+  if (subpath.startsWith("dashboard/billing/") && !/^Bearer (?!nk-)\S+/i.test(req.headers.get("authorization") || "")) {
+    return NextResponse.json({ error: "查询余额需要自己的服务商密钥" }, { status: 403 });
+  }
   if (!ALLOWED_PATH.has(subpath)) {
     console.log("[OpenAI Route] forbidden path ", subpath);
     return NextResponse.json(
@@ -82,6 +84,6 @@ export async function handle(
     return response;
   } catch (e) {
     console.error("[OpenAI] ", e);
-    return NextResponse.json(prettyObject(e));
+    return NextResponse.json({ error: "服务商请求失败" }, { status: 502 });
   }
 }

@@ -1,5 +1,6 @@
 // 模拟上游 LLM API（OpenAI 兼容 SSE），带调试日志
 import http from "http";
+import { customQuestion, landscape } from "./svg-fixture.mjs";
 
 const requests = [];
 process.on("uncaughtException", (e) => console.error("[mock] uncaughtException:", e));
@@ -16,6 +17,17 @@ const server = http.createServer((req, res) => {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(requests.splice(0)));
       return;
+    }
+    if (req.url === "/test-search") {
+      const q=JSON.parse(body).query;
+      setTimeout(()=>{
+        res.setHeader("content-type","application/json");
+        res.end(JSON.stringify({results:[{title:"课程资料",url:"https://lessons.example.org/ref",content:"测试检索摘要：" + q}]}));
+      },420); return;
+    }
+    if (req.url === "/v1/usage") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ remaining: 12.5, unit: "USD", quota: { used: 7.5, limit: 20 } })); return;
     }
     if (req.url === "/v1/models") {
       res.setHeader("content-type", "application/json");
@@ -44,11 +56,96 @@ const server = http.createServer((req, res) => {
     if (req.url.startsWith("/v1/chat/completions")) {
       let j = {};
       try { j = JSON.parse(body || "{}"); } catch {}
+      const question = j.messages?.filter(m=>m.role==="user").at(-1)?.content;
+      const terminalExamples = new Map([
+        ["TEST-VISIBLE-REFUSAL", { delta:{ refusal:"服务商返回的说明" },finish_reason:"stop" }],
+        ["TEST-PARTS", { delta:{content:[{type:"text",text:"分段"},{type:"reasoning",text:"private"},{type:"output_text",text:"正文"}]},finish_reason:"stop" }],
+        ["TEST-FILTERED", { delta:{},finish_reason:"content_filter" }],
+        ["TEST-LENGTH", { delta:{content:"部分内容"},finish_reason:"length" }],
+      ]);
+      if (terminalExamples.has(question)) {
+        res.writeHead(200, {"Content-Type":"text/event-stream"});
+        res.end("data: "+JSON.stringify({choices:[terminalExamples.get(question)]})+"\n\ndata: [DONE]\n\n");
+        return;
+      }
+      if (j.messages?.some(m => typeof m.content === "string" && m.content.includes("GATEWAY-FALLBACK-TEST"))) {
+        if (j.tools?.length) {
+          res.writeHead(400,{"Content-Type":"application/json"}); res.end(JSON.stringify({error:{message:"function tools not supported"}})); return;
+        }
+        const looked=j.messages.some(m=>typeof m.content==="string" && m.content.startsWith("Search tool output:"));
+        const content=looked?"已取得课程资料。":'SEARCH_WEB {"query":"模拟课程资料","reason":"核对教材"}';
+        res.writeHead(200,{"Content-Type":"text/event-stream"});
+        for (const piece of [content.slice(0,3),content.slice(3)])res.write("data: "+JSON.stringify({choices:[{delta:{content:piece}}]})+"\n\n");
+        res.end("data: [DONE]\n\n");return;
+      }
+      if (question === customQuestion) {
+        const parts = ["这张剖面图中，", "溪流位于低处。\n\n", "`", "``s", "vg\n<",
+          landscape.slice(1, 102), landscape.slice(102, 536), landscape.slice(536),
+          "\n``", "`\n", "\n两侧山坡向河谷汇合。"];
+        res.writeHead(200, {"Content-Type":"text/event-stream"});
+        const timer = setInterval(() => {
+          if (res.destroyed || !parts.length) {
+            clearInterval(timer);
+            if (!res.destroyed) res.end("data: [DONE]\n\n");
+          } else res.write("data: " + JSON.stringify({choices:[{delta:{content:parts.shift()}}]}) + "\n\n");
+        }, 80);
+        return;
+      }
+      if (question === "STREAM-LESSON 斜面受力") {
+        const fence = String.fromCharCode(96).repeat(3);
+        const parts = [
+          { reasoning_content:"draft-geometry-only" },
+          { content:"先看两种受力。\n\n" },
+          { content:fence+"fi" },
+          { content:'gure\n{"kind":"forces","title":"物体受力","bodies":[' },
+          { content:'{"type":"incline","angle":30,"friction":"up","static":true},' },
+          { content:'{"type":"hanging","angle":0}]}\n'+fence+'\n' },
+          { content:'\n物块受三个力，' }, { content:'悬球受两个力。' }
+        ];
+        res.writeHead(200, {"Content-Type":"text/event-stream"});
+        let i=0;
+        const timer=setInterval(()=>{
+          if (res.destroyed) return clearInterval(timer);
+          if (i===parts.length) { clearInterval(timer); res.end("data: [DONE]\n\n"); return; }
+          res.write("data: "+JSON.stringify({choices:[{delta:parts[i++]}]})+"\n\n");
+        },135);
+        return;
+      }
+      if (typeof question==="string" && question.includes("LESSON-TEST")) {
+        const fixture = {kind:"flow",title:"水的状态变化",nodes:["冰","水","水蒸气"],edges:[[0,1,"熔化"],[1,2,"汽化"]],caption:"沿箭头读出吸热后的状态变化。"};
+        const fence=String.fromCharCode(96).repeat(3);
+        const answer="观察水受热的过程。\n\n"+fence+"figure\n"+JSON.stringify(fixture)+"\n"+fence+"\n\n冰先熔化为水，水再汽化。";
+        const wantsSearch=question.includes("SEARCH"),hasResult=j.messages.some(m=>m.role==="tool");
+        const call={id:"call_course",type:"function",function:{name:"search_web",arguments:JSON.stringify({query:"水的相变 教学",reason:"核对相变名称"})}};
+        if(j.stream===false){
+          res.setHeader("content-type","application/json");
+          res.end(JSON.stringify({choices:[{message:wantsSearch&&!hasResult?{role:"assistant",content:null,tool_calls:[call]}:{role:"assistant",content:answer}}]}));
+        }else{
+          res.writeHead(200,{"Content-Type":"text/event-stream"});
+          const emit=delta=>res.write("data: "+JSON.stringify({choices:[{delta}]})+"\n\n");
+          if(wantsSearch&&!hasResult){
+            emit({tool_calls:[{index:0,id:call.id,type:"function",function:{name:"search_web",arguments:call.function.arguments.slice(0,13)}}]});
+            emit({tool_calls:[{index:0,function:{arguments:call.function.arguments.slice(13)}}]});
+          }else{emit({content:answer.slice(0,24)});emit({content:answer.slice(24)});}
+          res.end("data: [DONE]\n\n");
+        }return;
+      }
       const text = JSON.stringify(j.messages || []);
       if (text.includes("FAILTEST")) {
         res.statusCode = 401;
         res.setHeader("content-type", "application/json");
         res.end(JSON.stringify({ error: { message: "invalid api key (mock)" } }));
+        return;
+      }
+      if (j.stream === false) {
+        res.setHeader("content-type", "application/json");
+        setTimeout(() => res.end(JSON.stringify({ choices: [{ message: { content: "Mock reply " + j.messages.filter(m=>m.role!=="system").length } }] })), 70);
+        return;
+      }
+      if (j.max_tokens === 1200) {
+        const message="Mock reply " + j.messages.filter(m=>m.role!=="system").length;
+        res.writeHead(200,{"Content-Type":"text/event-stream"});
+        setTimeout(()=>res.end("data: "+JSON.stringify({choices:[{delta:{content:message}}]})+"\n\ndata: [DONE]\n\n"),70);
         return;
       }
       const slow = text.includes("SLOWTEST");

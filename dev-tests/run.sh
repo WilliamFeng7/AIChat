@@ -37,7 +37,7 @@ MOCK_PID=$!
 echo "==> 启动 next dev :${APP_PORT} (dummy Key, 指向 mock)"
 DATA_DIR="$DATA_DIR" CODE="$TEST_CODE" \
   OPENAI_API_KEY="sk-server-dummy" BASE_URL="$MOCK" \
-  TAVILY_API_KEY="" DEFAULT_MODEL="mock-model" ENFORCE_SAFE_OVERRIDE="1" \
+  TAVILY_API_KEY="test-search" TAVILY_API_URL="$MOCK/test-search" DEFAULT_MODEL="mock-model" ENFORCE_SAFE_OVERRIDE="1" \
   node node_modules/next/dist/bin/next dev -H 127.0.0.1 -p "$APP_PORT" > dev-tests/.nextdev.log 2>&1 &
 DEV_PID=$!
 
@@ -55,12 +55,27 @@ export TEST_BASE="$BASE" TEST_MOCK="$MOCK" TEST_CODE="$TEST_CODE"
 echo "==> 运行账号及历史数据回归"
 node dev-tests/account-test.mjs
 ACCOUNT_RC=$?
+node dev-tests/trial-test.mjs || exit 1
+node dev-tests/flow-layout-test.mjs || exit 1
+node dev-tests/organization-test.mjs || exit 1
+node dev-tests/phillips-test.mjs || exit 1
+node dev-tests/svg-test.mjs || exit 1
+node dev-tests/teaching-test.mjs || exit 1
 echo "==> 运行接口集成测试"
 node dev-tests/api-test.mjs
 API_RC=$?
 echo "==> 运行并发压力测试"
 node dev-tests/stress-test.mjs
 STRESS_RC=$?
+
+if [ -n "${PLAYWRIGHT_MODULE:-}" ]; then
+  node dev-tests/entry-ui-test.mjs || exit 1
+  node dev-tests/chat-ui-test.mjs || exit 1
+  node dev-tests/history-ui-test.mjs || exit 1
+  node dev-tests/teaching-ui-test.mjs || exit 1
+  node dev-tests/svg-ui-test.mjs || exit 1
+  node dev-tests/motion-ui-test.mjs || exit 1
+fi
 
 echo "==> 结果: 账号测试 rc=$ACCOUNT_RC, 接口测试 rc=$API_RC, 压力测试 rc=$STRESS_RC"
 [ "$ACCOUNT_RC" -eq 0 ] && [ "$API_RC" -eq 0 ] && [ "$STRESS_RC" -eq 0 ] && exit 0 || exit 1

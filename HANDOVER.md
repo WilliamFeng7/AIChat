@@ -4,48 +4,67 @@
 
 基于 NextChat（ChatGPT-Next-Web）二次开发的多服务商聊天网页。**前端被完全重写**为纯静态页面，Next.js 只用作 API 服务器 + 静态托管。
 
-> **本文档不写任何真实凭据。** 服务器地址/密码、访问码、各家 API Key 一律只存在于密码管理器和服务器的环境变量里。下文所有 `<...>` 占位符请到那里取。
+> **本文档不写任何真实凭据。** 服务器凭据保存在密码管理器、环境变量或受保护的数据卷中。下文所有 `<...>` 占位符请到那里取。
 
 - 前端：`public/index.html` + `public/assets/app.js`（无框架 ES 模块，另有 identity.js、history.js）+ `public/assets/app.css`
 - 后端：`app/api/` 下自建路由 + NextChat 原版代理路由
-- 版本号机制：`index.html` 里 `app.js?v=20261201a` / `app.css?v=20261201a`，每次改前端递增防缓存
+- 版本号机制：`index.html` 里 `app.js?v=20261213b` / `app.css?v=20261213b`，每次改前端递增防缓存
 
-### 个人账号与共享空间（本地实现）
+### 登录、试用与个人数据
 
-- 原部署的 `DATA_DIR/store.json` 和 `DATA_DIR/images/` 继续作为共享空间。新账号在 `DATA_DIR/users/<UUID>/` 有独立的会话、图片、供应商和记忆。注册从空白个人空间开始；旧数据不会被首个注册者领走。新界面可从侧栏底部登录，退出后回到共享空间。
-- `GET /api/account` 返回当前身份；`POST /api/account` 接收 `register`、`login`、`logout`。站点访问码继续控制准入。账号密码经 scrypt 派生，账号索引和会话令牌摘要保存在 `accounts.json`；账号 cookie 为 HttpOnly。备份整站时需要保留整个持久卷。聊天界面的导出功能只导出当前空间的聊天数据。
-- `/api/store` 与 `/api/gen` 根据服务端会话选择数据目录。新版 fetch 请求带 `X-AIChat-Scope`，EventSource 在 URL 带 `scope`；身份和作用域不一致时拒绝读写。未附 scope 的老客户端仍可使用原共享空间。后台任务按账号、会话区分；发起生成带 `requestId`，掉线恢复优先订阅任务或拉取已保存的单会话。
-- 浏览器的个人缓存、图片库与草稿按账号区分。旧共享图片库沿用原库名，草稿使用独立数据库。手动记忆在侧栏「个人记忆」中管理，和自动整理的主题记忆一起用于普通对话；无痕模式跳过记忆，图片和文件只在本次页面内使用。
-- 侧栏可用消息正文、图片名、附件名搜索，点结果会定位原消息。联网开关只影响当前对话，设置页控制默认值。每条新回复记录实际采用的模型。旧消息没有来源模型时保留原样。
+- 首次访问 `/` 显示登录表单。`public/login.html` 承载登录、注册和三轮试用，个人聊天页位于 `/chat`。
+- 登录账号使用 HttpOnly 会话 cookie。个人对话、附件、记忆和服务商存储于 `DATA_DIR/users/<UUID>/`。旧根目录的数据仍保存在原位置，仅供管理员离线迁移。
+- `/api/store` 和 `/api/gen` 根据服务端会话定位个人目录，并校验请求的 `X-AIChat-Scope` 或 SSE 的 `scope`。浏览器只有在服务端确认身份后才显示个人缓存。
+- 试用使用独立的 HttpOnly cookie。服务端在持久卷中记录最近 30 天的匿名会话，每个会话最多三轮成功回复，重复请求复用结果，失败释放预留。每个来源网络每天最多申领 12 个会话。多个进程共享数据卷时，账本通过文件锁协调写入。
+- 运营方可在数据卷的 `managed-providers.json` 为指定账号授权服务商，并用 `trial.providerId` 和 `trial.model` 指定试用模型。密钥只在服务端读取，浏览器接收模型和显示信息。
+- 默认试用调用 `BASE_URL` 配置的 OpenAI 兼容上游，使用 `TRIAL_MODEL` 或 `DEFAULT_MODEL`。使用反向代理时，可在 `AICHAT_TRUSTED_PROXY_IPS` 指定写入客户端地址的代理 IP。
+
+- 侧栏可用消息正文、图片名、附件名搜索，点结果会定位原消息。模型可按需联网，回复里的搜索记录列出实际查询词与来源。绘图由 `figure-spec.mjs` 提供场景提示与校验，`figure-renderer.js` 负责几何计算和标注。每条新回复记录实际采用的模型。旧消息没有来源模型时保留原样。
 - 服务器采用单个 Node 进程并挂载持久卷。正在运行的生成保存在进程内存；进程重启后，未完成的消息可由用户重新发起。项目未实现密码找回。
+
+### 图文讲解
+
+- 聊天和试用共用 `answer-view.js` 与 `figure-spec.mjs`。标准图示使用 `figure` 代码块，每块一个 JSON 对象。旧中文节点描述与带名称的连线会在显示时转换，保留原始记录。
+- 聊天模型可直接在 `svg` 代码块中输出完整的原生 SVG，适合教材插图、概念图、曲线和动画。用 `viewBox` 定义画布，`title` 和 `desc` 提供标题及图注。无需单独的生图服务。原有可交互图继续用 `figure`，`figure-input.mjs` 兼容历史简写。要展示 SVG 源码示例可使用 `html` 代码块。
+- `svg-spec.mjs` 在流式回复中识别绘图块，并从标题、图注和文字标签生成摘要。普通追问只带摘要，明确改图时最多带回一张 12,000 字符以内的近期 SVG。试用仍为三轮成功回复，绘图请求的输出上限为 4,096 tokens，其余为 1,200。
+- 通用插图和交互图按需加载，共用 `figure-frame.js` 的标题和放大界面。`svg-art.js` 在隔离的 XML 文档中按允许列表重建图形，以图片显示，限制大小、层级、引用展开和动画属性。每张图最多 64,000 个字符和 1,500 个元素。禁止外部资源、脚本、事件处理器、HTML 和任意样式表。内部引用、渐变、遮罩、文字路径和受限的 SVG 声明式动画可用。
+- `svg-layout.js` 只对满足条件的单交点示意图校正交点与参考线，并处理运动路径重复计算起点的问题。原始消息保持不变。点图后可拖动、缩放，键盘可用加减键、0、方向键和 Esc。下载 SVG 保留受支持的动画，PNG 取完整画面的静态图。系统启用减少动态效果时，默认显示静态图。
+- AP 宏观经济学的菲利普斯曲线使用 `{"kind":"phillips"}`，由 `phillips.mjs` 识别上下文、校验数据和恢复旧图。短期曲线、长期竖线、均衡点与移动箭头由前端统一定位。点图下的选项可查看沿线移动、曲线移动和长期均衡。原始消息不被改写。
+- 流程图和循环图最多容纳 32 个节点、48 条连线。`flow-layout.mjs` 按连接关系、可用宽度和文字尺寸安排布局。点选节点会突出直接相连的关系，方向键移动焦点，回车或空格选中，Esc 取消选中。清单按钮可切换到逐行阅读。
+- `organization.mjs` 处理 `org` 类型职位图，按负责人、部门和岗位排版。各组占比独立按 0–100% 的尺度展示，估计范围与缺失份额不会被强行改成 100%。旧图中的 `subject/items` 字段和能确认上下级连接的坐标图会在显示时转换。
+- 单条回复的复制按钮把图转成文字。整段对话复制和 Markdown 导出仍保留图示源码。放大图示后可用下载按钮保存当前视图，`figure-export.js` 按需加载，在浏览器内生成 PNG。选中状态不写入对话。
+- `node dev-tests/flow-layout-test.mjs` 检查节点与连线的几何位置。`node dev-tests/organization-test.mjs` 验证职位图兼容性。`node dev-tests/phillips-test.mjs` 验证学科选择、旧图恢复和逐字符输出。`node dev-tests/svg-test.mjs` 检查 SVG 协议、逐字符显示和追问摘要。`dev-tests/run.sh` 配好 Playwright 后还会检查触摸、键盘、复制、图片下载、延迟同步及双窗口历史。用 `ART_ENGINE=webkit` 可对 SVG 部分改用 WebKit 验证。
+
+### 历史对话
+
+- 历史按置顶及最近活动时间排序。多轮对话旁的轮数按钮可以打开目录，按问题、回答、岗位、附件或图示标题定位原消息。后台同步不会主动切换当前对话。
+- 同账号其他窗口写入、窗口重新获得焦点、网络恢复或打开侧栏时，客户端会重新核对历史。可用侧栏刷新按钮强制重读。同一账号的记录按各自更新时间合并，显式删除时间优先于过期快照。
+- 在旧轮次重新生成或编辑问题会新建分支，复用截至该问题的上下文。最新回复在重新生成成功后替换，停止或失败保留原记录。
 
 ## 二、服务器与部署
 
 - 服务器：`root@<服务器 IP>`（Ubuntu），密码见密码管理器
 - 站点：`http://<服务器 IP>:4000`，Docker 容器名 `chatgpt-web`
-- 构建上下文：`/opt/chatgpt-web/nextchat`；数据卷 `chatgpt-data:/app/data`（共享空间、账号索引和各账号子目录）
+- 构建上下文：`/opt/chatgpt-web/nextchat`；数据卷 `chatgpt-data:/app/data`（历史存档、试用账本、账号索引和个人数据）
 - 容器 env：`OPENAI_API_KEY`（阿里）、`BASE_URL=https://ws-<实例>.cn-beijing.maas.aliyuncs.com/compatible-mode`、`DEFAULT_MODEL=qwen3.7-plus`、`TAVILY_API_KEY`、`PORT=4000`、`HOSTNAME=0.0.0.0`、`CODE=<访问码>`、`--restart always`（各值见密码管理器）
 - 部署流程：本地 `tar` 打包 → scp 到 `/tmp` → ssh 解包 cp 进构建上下文 → **改了 `app/` 必须 `docker build -t chatgpt-web .` 然后 stop/rm/run（带全部原 env）**；只改 `public/` 已有文件可 `docker cp`，但**新增 public 文件必须 `docker restart` 才生效**（Next standalone 的坑）
 - 本地检查：`node --check public/assets/app.js` + `npx tsc --noEmit -p tsconfig.json` + `./dev-tests/run.sh`（接口回归，见第七节第 10 条）
 
-## 三、访问码体系
+## 三、注册邀请码
 
-- 访问码：**见密码管理器 / 容器 env `CODE`**（站点层门禁；个人账号在新浏览器可从门禁页登录并输入站点访问码）
-- env `CODE` 非空即开启（`needCode`），多个码逗号分隔；服务端存 md5 集合
-- **前缀是 `nk-` 不是 `ak-`**（NextChat 这版的 `ACCESS_CODE_PREFIX`）
-- 自建路由校验在 `app/api/access.ts`：`Authorization: Bearer nk-<code>` 或 cookie `cgpt_auth`（md5 值）。**EventSource 不能带 header，GET /api/gen 的 SSE 快照流靠 cookie 兜底**；cookie 在 POST /api/gen、POST /api/store、GET ?light=1、GET ?active=1 成功时种下（30 天）
-- 代理路由 `/api/openai/...`、`/api/anthropic/...` 走 NextChat 原版 `app/api/auth.ts`：服务商自带 apiKey 直接放行；无 key 时校验 nk- 访问码，通过后注入服务器系统 Key
-- `/api/config` 公开（只暴露 needCode/defaultModel）
-- 改访问码：重建容器时改 `-e CODE='新码'`，并同步更新密码管理器
+设置 `CODE` 后，创建账号时需要输入邀请码。多个邀请码用逗号分隔。已有账号凭用户名和密码登录。各个人 API 独立校验账号会话。
 
 ## 四、自建 API
 
 | 路由 | 作用 |
 |---|---|
 | `POST /api/gen` | 启动服务器端生成（带会话快照+脏图片 upsert）/ `{stop:true,convId}` 中断 |
-| `GET /api/gen?convId=` | SSE 快照流（350ms 全量快照）；`?active=1` 活跃任务列表 |
+| `GET /api/gen?convId=` | SSE 支持 `stream=delta`。首次与结束时返回完整正文，中间传偏移和增量，重新连接后以新快照为准。旧客户端仍可接收全量快照。 |
 | `GET /api/store` | 全量数据；`?light=1` 无图片带 imageIds；`?images=a,b` 按需；`?conv=ID` 单会话 |
+| `GET /api/store?history=1` | 登录账号的对话、删除时间及置顶信息。支持 If-None-Match，未变更时返回 304。 |
 | `POST /api/store` | `{mode:"merge"}` 增量合并（会话按 updatedAt、删除墓碑防复活、图片 upsert/删） |
+| `GET /api/trial`、`POST /api/trial` | 查询试用记录，开始试用或发送下一轮消息 |
+| `POST /api/balance` | 按账号内已保存的服务商 ID 查询个人余额或套餐额度 |
 | `POST /api/search` | Tavily 联网搜索（key 只在服务端） |
 | `POST /api/models` | 取供应商模型列表（cc-switch 候选 URL 逻辑，服务端按序试） |
 | `POST /api/probe` | 模型检测：连通性 + 推理参数形态 + 图片能力 + Codex 目录信息（上下文窗口 / 档位 / 协议） |
@@ -74,18 +93,18 @@
 - **上下文用量**：输入栏圆圈指示，hover 显示具体 token 数
 - **图片**：上限 100 张；粘贴/**整窗口拖拽**（拖到浏览器窗口任意位置都能上传）/点击上传；HEIC（heic2any）、TIFF/DNG（UTIF）、SVG 自动转 PNG；5 张以上显示进度条；气泡图片单张下载 + 整组一键下载；缩略图高清
 - **文件**：PDF/Word/代码/Excel 解析成文本注入；斜杆 `/` 命令（输入任意位置可触发）→ PDF 转图片发送（≤50 页，气泡内显示转换进度，转好与其他图片一致）
-- **联网搜索**：Tavily；输入栏按钮与"思考"按钮同款（激活变蓝）；搜索结果注入 system 提示词、要求 AI 用 [1][2] 标注来源
+- **自动搜索与配图**：DeepSeek Flash 使用原生搜索，OpenAI Responses 使用内置网页搜索。兼容服务商可调用服务端搜索函数。浏览器负责显示原生 SVG 和交互图，普通追问只携带精简图意。
 - **渲染**：Markdown / KaTeX 公式（点击公式直接复制 LaTeX 源码、宽度自适应、不显示源码块）/ 代码块高亮；思考链（reasoning）折叠展示、随生成自动滚动
 - **记忆**：Dreaming 精简版——每轮对话后 qwen3.7-plus 后台提炼事实+合成画像，注入新对话 system；设置里可查看/单条删除/清空；无痕会话不参与
 - **无痕模式**：右上角按钮，会话不落库
 - **会话**：多窗口独立生成互不影响；列表虚拟滚动；按首条消息时间排序；首轮后自动生成标题
 - **数据**：已同步内容可在同一空间跨浏览器读取；未发送的草稿保存在本浏览器。设置里可导出/导入当前空间备份（含图片）
-- **访问码保护**：见第三节
+- 注册邀请码与账号会话见第三节。
 
 ## 七、已知坑位（改代码前必读）
 
 1. `ACCESS_CODE_PREFIX` 是 `nk-`
-2. EventSource 无 header → 必须 cookie 兜底，且 cookie 要在 fetch 成功响应里提前种
+2. EventSource 使用登录 cookie 和会话所属账号的 scope 参数。
 3. docker cp 新增的 public 文件必须 `docker restart`，否则 404
 4. 改 `app/` 下任何东西必须重新 `docker build`
 5. OpenCode Go 的 baseURL 带 `/v1` 会 404（代理自动拼）。取模型列表侧已由 cc-switch 的候选 URL 逻辑兜住（见第 14 条），但**聊天请求仍靠代理裁后缀**，别把裁后缀那段删了
@@ -94,8 +113,8 @@
 8. 单文件同响应只能一个 Edit（工具限制），串行编辑
 9. **store.json 写有全局锁，别去掉**（2026-08-28 修复）：`/api/store`、`/api/gen` 都会「读-改-写」store.json，早期无锁时并发（多窗口同时发、生成写回撞上增量推送）会**丢会话/丢回复**，且共用的 `.tmp` 临时文件让后到的 `rename` 报 ENOENT→500。现在统一走 `app/api/storelock.ts` 的 `withStoreLock` 串行，临时文件用 `uniqueTmp()` 唯一名。新增任何 store 写路径都必须包进锁里
 10. **回归测试**：`./dev-tests/run.sh` 一键起 mock 上游 + 测试端口（3199）的 next dev（dummy Key，绝不碰真实服务商），跑旧数据与账号隔离回归、接口回归以及最高 30 路并发压力测试。改 `app/api/` 后先跑它再上服务器
-11. **x-override-base-url 有 SSRF 守卫**（2026-08-28 加固）：三个代理（openai/anthropic/google）的客户端可控代理目标统一过 `app/api/safeurl.ts` 的 `checkOverrideUrl`，拒绝非 http(s) 和链路本地段（169.254.0.0/16，含云元数据 169.254.169.254）。生产（NODE_ENV=production）自动强制；本地开发默认放行（要接 127.0.0.1 的 mock），`ENFORCE_SAFE_OVERRIDE=1` 可在开发环境强制。回环/内网网段放行（用户接本地/局域网 LLM 属正常用途）。新增代理路由必须接这个校验
-12. **日志不落敏感明文**（2026-08-28 加固）：`auth.ts` 不再打印访问码明文与哈希集合；`config/server.ts` 的 `getApiKey` 只打印脱敏前缀。改日志时别把访问码/完整 API Key 打回去
+11. 自定义 API 默认使用公开 HTTPS 地址。连接层检查实际 DNS 结果，禁用自动重定向。站点配置的上游和 `AICHAT_TRUSTED_PROVIDER_ORIGINS` 中明确列出的 origin 可以连接本地或局域网服务。
+12. 服务商密钥、邀请码和会话 cookie 应仅在相应凭据处理逻辑中使用。服务端配置加载时不记录密钥值。
 13. **代理子路径白名单**：openai/anthropic/google 都有子路径白名单（google 只放行 `v1beta/models` 前缀），白名单外 403。加新可用路径要同步改白名单
 14. **中转层是 cc-switch 的移植代码**（2026-09-17）：`app/api/ccswitch/` 下的模块一一对应 cc-switch（farion1231/cc-switch）的 Rust 源文件，文件头注释写了对应关系。改动前先看原版实现：
     - `model-fetch.ts` ← `services/model_fetch.rs`：取模型的**候选 URL 列表**。baseURL 带 `/v1`、带 `/v4`、带 `/anthropic` 兼容子路径各有对应候选，404/405 才换下一条，401/403 直接如实返回。走 `POST /api/models`
