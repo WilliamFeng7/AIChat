@@ -521,7 +521,7 @@ try {
     const thread = document.querySelector("#thread");
     const samples = (window.lessonPhases = { thinking: false, painting: false, raw: false });
     window.lessonObserver = new MutationObserver(() => {
-      samples.thinking ||= thread.querySelector(".msg-status")?.textContent === "正在思考";
+      samples.thinking ||= !!thread.querySelector(".thinking-panel[open][data-active] .thinking-text");
       samples.painting ||= !!thread.querySelector(".figure-pending");
       samples.raw ||= /draft-geometry-only|"kind"|`{3}/.test(thread.textContent);
     });
@@ -541,7 +541,13 @@ try {
     return window.lessonPhases;
   });
   assert.deepEqual(phases, { thinking: true, painting: true, raw: false });
-  assert.equal(await page.locator("#thread .think-body").count(), 0);
+  const notes = page.locator("#thread .thinking-panel");
+  await notes.locator(".thinking-text").waitFor();
+  assert.match(await notes.innerText(),/本图展示两种受力情形/);
+  assert.doesNotMatch(await page.locator("#thread .msg-assistant .bubble").innerText(),/本图展示两种受力情形/);
+  await notes.locator("summary").click();
+  await notes.locator(".thinking-text").waitFor({state:"hidden"});
+  await notes.locator("summary").click();
   assert.equal(await paired.locator(".force-panel").count(), 2);
   assert.equal(await paired.locator(".force-arrow").count(), 5);
   const weight = paired.locator(".force-panel").first().getByRole("button", { name: /重力/ });

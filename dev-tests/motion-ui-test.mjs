@@ -176,7 +176,9 @@ try {
       ],
     };
     replaceSearch(row, bubble, trace);
-    const box = row.querySelector("details"),
+    const notes = row.querySelector("details.thinking-panel");
+    if (!notes || notes.open) return false;
+    const box = row.querySelector("details.web-activity"),
       summary = box.querySelector("summary");
     summary.click();
     const anchor = box.querySelector("a");
@@ -185,7 +187,8 @@ try {
     trace.steps[0].sources.push({ url: "https://example.org/2", title: "第二份资料" });
     replaceSearch(row, bubble, trace);
     return (
-      box === row.querySelector("details") &&
+      notes === row.querySelector("details.thinking-panel") && !notes.open &&
+      box === row.querySelector("details.web-activity") &&
       box.open &&
       summary === box.querySelector("summary") &&
       document.activeElement === anchor &&

@@ -1,4 +1,5 @@
 import { boundedText } from "./limits";
+import { ResponseSummaries, type ReasoningKind } from "./reasoning-display";
 import { sendWithRectify } from "./ccswitch/relay";
 import {
   declareTools,
@@ -26,7 +27,7 @@ type Options = {
   body: any;
   signal: AbortSignal;
   onText?: (text: string) => void;
-  onReasoning?: (text: string) => void;
+  onReasoning?: (text: string, kind: ReasoningKind) => void;
   onUsage?: (usage: Usage) => void;
   onSearch?: (trace: SearchTrace) => void;
   maxText?: number;
@@ -48,6 +49,17 @@ function visibleText(content: unknown): string {
 
 function parseStreamJson(type: string, json: any, hasText: boolean) {
   if (type === "anthropic") {
+    if (json.type === "content_block_start" && json.content_block?.type === "thinking")
+      return { reasoning: json.content_block.thinking };
+    if (json.type === "message" && Array.isArray(json.content)) {
+      return {
+        content: visibleText(json.content),
+        reasoning: json.content
+          .filter((p: any) => p?.type === "thinking" && typeof p.thinking === "string")
+          .map((p: any) => p.thinking)
+          .join("\n\n"),
+      };
+    }
     if (json.type === "content_block_delta") {
       const d = json.delta || {};
       if (d.type === "text_delta") return { content: d.text || "" };
@@ -68,8 +80,9 @@ function parseStreamJson(type: string, json: any, hasText: boolean) {
     let reasoning = "",
       content = "";
     for (const part of parts) {
-      if (part.thought) reasoning += part.text || "";
-      else content += part.text || "";
+      if (part.thought) {
+        if (typeof part.text === "string") reasoning += part.text;
+      } else content += part.text || "";
     }
     const out: any = {};
     if (reasoning) out.reasoning = reasoning;
@@ -88,7 +101,6 @@ function parseStreamJson(type: string, json: any, hasText: boolean) {
     const t = json.type || "";
     if (t === "response.output_text.delta" || t === "response.refusal.delta")
       return { content: json.delta || "" };
-    if (t === "response.reasoning_summary_text.delta") return { reasoning: json.delta || "" };
     if (t === "response.completed" || t === "response.incomplete" || Array.isArray(json.output)) {
       const response = json.response || json;
       const u = response.usage;
@@ -110,7 +122,8 @@ function parseStreamJson(type: string, json: any, hasText: boolean) {
   // openai 兼容（Chat Completions）
   const delta = json.choices?.[0]?.delta || json.choices?.[0]?.message || {};
   const out: any = {};
-  if (delta.reasoning_content) out.reasoning = delta.reasoning_content;
+  if (typeof delta.reasoning_content === "string") out.reasoning = delta.reasoning_content;
+  else if (typeof delta.reasoning === "string") out.reasoning = delta.reasoning;
   out.content = visibleText(delta.content) || visibleText(delta.refusal);
   if (json.usage) {
     out.usage = {
@@ -190,12 +203,46 @@ async function runRound(
   previous: Usage,
   used: number,
 ) {
-  const res = await sendWithRectify(
+  let res = await sendWithRectify(
     o.url,
     { method: "POST", headers: o.headers, signal: o.signal, redirect: "error" },
     body,
     o.type === "anthropic" ? "anthropic" : "openai",
   );
+  // Compatible gateways can support the model while rejecting the optional
+  // display parameter. Only retry a validation rejection, never a live stream.
+  if (res.status === 400 || res.status === 422) {
+    const summary = o.type === "openai_responses" && body.reasoning?.summary === "auto";
+    const thoughts = o.type === "google" && body.generationConfig?.thinkingConfig?.includeThoughts;
+    if (summary || thoughts) {
+      const detail = await boundedText(res.clone(), 16384);
+      const rejected =
+        /unsupported|not supported|unrecognized|unknown|invalid|not permitted|not allowed|不支持/i.test(
+          detail,
+        );
+      const field = summary
+        ? /(?:reasoning[.\s_-]*)?summary\b|(?:parameter|field)\s*:?\s*['"]?reasoning['"]?(?:[\s,]|\.$|$)/i
+        : /include_?thoughts/i;
+      if (rejected && field.test(detail) && !o.signal.aborted) {
+        if (summary) {
+          const { summary: _summary, ...rest } = body.reasoning;
+          if (Object.keys(rest).length) body.reasoning = rest;
+          else delete body.reasoning;
+        } else {
+          delete body.generationConfig.thinkingConfig.includeThoughts;
+          if (!Object.keys(body.generationConfig.thinkingConfig).length)
+            delete body.generationConfig.thinkingConfig;
+          if (!Object.keys(body.generationConfig).length) delete body.generationConfig;
+        }
+        res = await sendWithRectify(
+          o.url,
+          { method: "POST", headers: o.headers, signal: o.signal, redirect: "error" },
+          body,
+          "openai",
+        );
+      }
+    }
+  }
   if (!res.ok) {
     const raw = await boundedText(res, 16384);
     let message = raw;
@@ -208,6 +255,7 @@ async function runRound(
   const prefix = "SEARCH_WEB ";
   let checking = mode === "text";
   const calls = new FunctionCalls(o.type);
+  const summaries = o.type === "openai_responses" ? new ResponseSummaries() : null;
   let finishReason = "";
   let text = "",
     reasoning = "",
@@ -228,6 +276,11 @@ async function runRound(
       j.delta?.stop_reason;
     if (typeof reason === "string" && reason) finishReason = reason.toLowerCase();
     const delta = parseStreamJson(o.type, j, text.length > 0);
+    const display = summaries ? summaries.read(j) : delta.reasoning;
+    if (typeof display === "string" && display) {
+      reasoning += display;
+      o.onReasoning?.(display, summaries || o.type === "google" ? "summary" : "reasoning");
+    }
     if (typeof delta.content === "string" && delta.content) {
       text += delta.content;
       if (!checking) o.onText?.(delta.content);
@@ -235,10 +288,6 @@ async function runRound(
         checking = false;
         o.onText?.(text);
       }
-    }
-    if (typeof delta.reasoning === "string" && delta.reasoning) {
-      reasoning += delta.reasoning;
-      o.onReasoning?.(delta.reasoning);
     }
     if (used + text.length + reasoning.length > (o.maxText || 2_000_000))
       throw new ChatProviderError(502, "回复超过大小限制");

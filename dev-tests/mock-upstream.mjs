@@ -35,9 +35,36 @@ const server = http.createServer((req, res) => {
       return;
     }
     // Responses 协议端点（Codex 中转）：回 Responses SSE 事件流
+    if (req.url === "/v1/messages" || req.url.includes(":streamGenerateContent")) {
+      const pieces = req.url === "/v1/messages" ? [
+        {type:"content_block_start",index:0,content_block:{type:"redacted_thinking",data:"hidden-fixture"}},
+        {type:"content_block_delta",index:1,delta:{type:"thinking_delta",thinking:"示例说明"}},
+        {type:"content_block_delta",index:1,delta:{type:"signature_delta",signature:"signature-fixture"}},
+        {type:"content_block_delta",index:2,delta:{type:"text_delta",text:"模型的回答"}},
+      ] : [
+        {candidates:[{content:{parts:[{thought:true,text:"示例摘要",thoughtSignature:"signature-fixture"}]}}]},
+        {candidates:[{content:{parts:[{text:"模型的回答"}]},finishReason:"STOP"}]},
+      ];
+      res.writeHead(200,{"Content-Type":"text/event-stream"});
+      for(const data of pieces) res.write("data: "+JSON.stringify(data)+"\n\n");
+      res.end("data: [DONE]\n\n");
+      return;
+    }
     if (req.url.startsWith("/v1/responses")) {
       let j = {};
       try { j = JSON.parse(body || "{}"); } catch {}
+      if (j.model==="summary-unsupported" && j.reasoning?.summary) {
+        res.writeHead(400,{"Content-Type":"application/json"});
+        res.end(JSON.stringify({error:{message:"Unsupported parameter: reasoning.summary"}}));
+        return;
+      }
+      if (j.model==="final-summary" || j.model==="summary-unsupported") {
+        const summary = {type:"reasoning",encrypted_content:"hidden-fixture",summary:[{type:"summary_text",text:"示例摘要"}]};
+        const message = {type:"message",role:"assistant",content:[{type:"output_text",text:"模型的回答"}]};
+        res.writeHead(200,{"Content-Type":"application/json"});
+        res.end(JSON.stringify({output:j.model==="final-summary"?[summary,message]:[message]}));
+        return;
+      }
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
@@ -45,6 +72,8 @@ const server = http.createServer((req, res) => {
       });
       res.write(`event: response.created\ndata: ${JSON.stringify({ type: "response.created" })}\n\n`);
       res.write(`event: response.reasoning_summary_text.delta\ndata: ${JSON.stringify({ type: "response.reasoning_summary_text.delta", delta: "thinking..." })}\n\n`);
+      res.write("data: " + JSON.stringify({type:"response.reasoning_summary_text.done",text:"thinking..."}) + "\n\n");
+      res.write("data: " + JSON.stringify({type:"response.output_item.done",item:{type:"reasoning",encrypted_content:"hidden-fixture",summary:[{type:"summary_text",text:"thinking..."}]}}) + "\n\n");
       for (const chunk of ["Hello ", "from ", "responses ", "mock."]) {
         res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: chunk })}\n\n`);
       }
@@ -106,7 +135,9 @@ const server = http.createServer((req, res) => {
       if (question === "STREAM-LESSON 斜面受力") {
         const fence = String.fromCharCode(96).repeat(3);
         const parts = [
-          { reasoning_content:"draft-geometry-only" },
+          { reasoning_content:"本图展示两种受力情形。", reasoning_details:[{type:"reasoning.encrypted",data:"draft-geometry-only"}] },
+          { reasoning_content:"斜面物块有三个力，" },
+          { reasoning_content:"静止的悬球有两个力。" },
           { content:"先看两种受力。\n\n" },
           { content:fence+"fi" },
           { content:'gure\n{"kind":"forces","title":"物体受力","bodies":[' },

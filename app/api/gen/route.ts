@@ -15,6 +15,7 @@ import {
   normalizeResponsesBody,
 } from "../ccswitch/normalize";
 import { teachingCompletion, ChatProviderError } from "../teaching-completion";
+import { appendReasoning, finishReasoning, reasoningInfo, savedReasoning, type DisplayState } from "../reasoning-display";
 import { describeFailure, type GenerationFailure } from "../provider-failure";
 import type { SearchTrace } from "../web-research";
 import { figureGuide, compactHistory } from "../../../public/assets/figure-spec.mjs";
@@ -34,7 +35,7 @@ const serverConfig = getServerSideConfig();
 
 type Usage = { prompt: number; completion: number };
 
-type GenRun = {
+type GenRun = DisplayState & {
   workspace: Workspace;
   requestId?: string;
   model: string;
@@ -42,7 +43,6 @@ type GenRun = {
   convId: string;
   status: "running" | "done" | "error" | "stopped";
   content: string;
-  reasoning: string;
   usage: Usage | null;
   error: GenerationFailure | null;
   searchInfo: SearchTrace | null;
@@ -78,6 +78,7 @@ function writeBack(run: GenRun, outcome: GenRun["status"]) {
       model: run.model,
       providerId: run.providerId,
       content: run.content,
+      ...savedReasoning(run),
       ...(outcome === "error" || outcome === "stopped" ? { interrupted: outcome } : {}),
       ...(run.searchInfo ? { search: run.searchInfo } : {}),
     };
@@ -187,6 +188,11 @@ function buildRequestBody(
         if (budget) body.generationConfig = { thinkingConfig: { thinkingBudget: budget } };
       }
     }
+    if (effort !== "none" && /gemini-(?:2\.5|[3-9])/i.test(model)) {
+      body.generationConfig ??= {};
+      body.generationConfig.thinkingConfig ??= {};
+      body.generationConfig.thinkingConfig.includeThoughts = true;
+    }
     return body;
   }
 
@@ -207,7 +213,9 @@ function buildRequestBody(
     };
     if (systemPrompt) body.instructions = systemPrompt;
     if (effort !== "default") body.reasoning_effort = effort;
-    return normalizeResponsesBody(body, identity);
+    const normalized = normalizeResponsesBody(body, identity);
+    if (effort !== "none") normalized.reasoning = { ...normalized.reasoning, summary: "auto" };
+    return normalized;
   }
 
   // openai 兼容（Chat Completions）
@@ -280,6 +288,7 @@ function upstreamHeaders(type: string, key: string): Record<string, string> {
 async function executeRun(
   run: GenRun,
   req: { url: string; headers: Record<string, string>; body: any },
+  displayReasoning: boolean,
 ) {
   let timedOut = false;
   const timeout = setTimeout(() => {
@@ -293,10 +302,13 @@ async function executeRun(
   try {
     console.log("[Gen] start", run.convId, run.providerType);
     await teachingCompletion({ type:run.providerType, ...req, signal:run.abort.signal,
-      onText: chunk => { run.content += chunk; run.seq++; },
-      onReasoning: chunk => { run.reasoning += chunk; run.seq++; },
+      onText: chunk => { finishReasoning(run); run.content += chunk; run.seq++; },
+      onReasoning: displayReasoning ? (chunk, kind) => {
+        appendReasoning(run, chunk, kind);
+        run.seq++;
+      } : undefined,
       onUsage: usage => { run.usage = usage; run.seq++; },
-      onSearch: trace => { run.searchInfo = trace; run.searchRevision++; run.seq++; },
+      onSearch: trace => { finishReasoning(run); run.searchInfo = trace; run.searchRevision++; run.seq++; },
     });
     if (timedOut) throw new Error("timeout");
     finalStatus = run.abort.signal.aborted ? "stopped" : "done";
@@ -318,8 +330,10 @@ async function executeRun(
     }
   } finally {
     clearTimeout(timeout);
+    finishReasoning(run);
     // 完成/手动停止/中途出错且有内容 → 先写回 store，再向客户端亮终态
-    if (!run.inline && (run.content || run.searchInfo) && (!run.replacement || finalStatus === "done")) {
+    const hasOutput = run.content || run.searchInfo || run.reasoning.trim();
+    if (!run.inline && hasOutput && (!run.replacement || finalStatus === "done")) {
       try {
         await writeBack(run, finalStatus);
       } catch {
@@ -559,12 +573,12 @@ async function startGeneration(req: Request, body: any, convId: string, workspac
   const history = compactHistory(messages);
   const reqBody = buildRequestBody(pType, model, history, effort, [figureGuide(history), systemPrompt].filter(Boolean).join("\n\n"), identity);
   runs.set(runKey, run);
-  // 不 await：后台跑，浏览器通过 GET 快照流跟踪
+  // The GET stream follows this run after the initiating request returns.
   executeRun(run, {
     url,
     headers: upstreamHeaders(pType, key),
     body: reqBody,
-  });
+  }, effort !== "none");
 
   return NextResponse.json({ ok: true });
 }
@@ -578,6 +592,7 @@ function snapshotOf(run: GenRun) {
     status: run.status,
     content: run.content,
     reasoning: run.reasoning,
+    ...reasoningInfo(run),
     usage: run.usage,
     error: run.error,
   };
@@ -617,7 +632,7 @@ export async function GET(req: Request) {
         } catch {}
         return;
       }
-      let lastSeq = -1, lastSearch = -1, sent = 0;
+      let lastSeq = -1, lastSearch = -1, sent = 0, sentReasoning = 0;
       let wasThinking = false;
       const finish = () => {
         if (timers.iv) clearInterval(timers.iv);
@@ -635,15 +650,23 @@ export async function GET(req: Request) {
         if (!incremental) {
           send({ ...snapshotOf(run), ...search });
         } else {
-          // Do not transmit draft reasoning or resend the entire answer on each update.
-          const thinking = Boolean(run.reasoning && !run.content);
-          if (!initial && !terminal && !changed && sent === run.content.length && wasThinking === thinking) return;
+          // The two independent streams can grow in either order. Both restart
+          // with a full snapshot on reconnect and finish with a verified copy.
+          const thinking = !terminal && run.thinkingSince !== undefined;
+          const snapshot = initial || terminal;
+          if (!snapshot && !changed && sent === run.content.length &&
+              sentReasoning === run.reasoning.length && wasThinking === thinking) return;
           send({
             convId: run.convId, requestId: run.requestId, model: run.model, providerId: run.providerId,
             status: run.status, thinking, usage: run.usage, error: run.error, ...search,
-            ...(initial || terminal ? { content: run.content } : { offset: sent, delta: run.content.slice(sent) }),
+            ...reasoningInfo(run),
+            ...(snapshot
+              ? { content: run.content, reasoning: run.reasoning }
+              : { offset: sent, delta: run.content.slice(sent),
+                  reasoningOffset: sentReasoning, reasoningDelta: run.reasoning.slice(sentReasoning) }),
           });
           sent = run.content.length;
+          sentReasoning = run.reasoning.length;
           wasThinking = thinking;
         }
         if (terminal) finish();

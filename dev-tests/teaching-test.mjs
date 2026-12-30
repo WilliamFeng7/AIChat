@@ -444,16 +444,27 @@ assert.equal(events.at(-1).status, "done");
 assert.ok(events.some((e) => e.thinking));
 assert.ok(events.some((e) => e.delta));
 assert.ok(!JSON.stringify(events).includes("draft-geometry-only"));
+const notes = "本图展示两种受力情形。斜面物块有三个力，静止的悬球有两个力。";
+let streamedNotes = events[0].reasoning;
 let joined = events[0].content;
 for (const event of events.slice(1, -1)) {
   assert.equal(event.offset, joined.length);
   joined += event.delta;
+  assert.equal(event.reasoningOffset, streamedNotes.length);
+  streamedNotes += event.reasoningDelta;
 }
 assert.ok(events.at(-1).content.startsWith(joined));
+assert.equal(streamedNotes, notes);
+assert.equal(events.at(-1).reasoning, notes);
+assert.ok(events.at(-1).reasoningMs >= 0);
+assert.equal(events.at(-1).thinking, false);
+assert.ok(!events.at(-1).content.includes(notes));
+assert.equal((await packets())[0].reasoning, notes);
 assert.equal((await packets())[0].content, events.at(-1).content);
 const historyRecord = await (await api("/api/store?conv=" + streamingId)).json();
 assert.equal(historyRecord.conv.messages.at(-1).content, events.at(-1).content);
 assert.ok(!JSON.stringify(historyRecord).includes("draft-geometry-only"));
+assert.equal(historyRecord.conv.messages.at(-1).reasoning, notes);
 const streamed = await api(
   "/api/trial",
   { action: "send", message: question, id: randomUUID() },
@@ -469,6 +480,9 @@ const paid = trialEvents.at(-1).done;
 assert.equal(paid.remaining, 1);
 assert.equal(trialEvents.map((e) => e.delta || "").join(""), paid.turns.at(-1).answer);
 assert.ok(!JSON.stringify(trialEvents).includes("draft-geometry-only"));
+assert.equal(trialEvents.map(e=>e.reasoningDelta||"").join(""), notes);
+assert.equal(paid.turns.at(-1).reasoning, notes);
+assert.equal((await (await api("/api/trial",null,trialAuth)).json()).turns.at(-1).reasoning, notes);
 console.log(
   "  PASS  streaming snapshots, offset integrity, figure markers, trial state and reconnection",
 );

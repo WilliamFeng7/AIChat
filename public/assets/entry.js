@@ -1,3 +1,4 @@
+import { showReasoning } from "./response-notes.js?v=20261230b";
 import { moveLayout, revealContent } from "./motion.js?v=20261230a";
 const el = (id) => document.getElementById(id);
 const form = el("entry-form");
@@ -120,6 +121,7 @@ function trialRenderer() {
 async function renderTrialAnswer(node, item, fresh) {
   const content = node.querySelector(".trial-prose");
   const hadText = content.hasChildNodes();
+  showReasoning(node, content, item, {expanded:fresh});
   try {
     const view = await trialRenderer();
     view.renderAnswer(content, item.answer, view.markdown, {
@@ -162,6 +164,13 @@ async function sendTrial(body, version) {
     ]),
     { role: "user", content: body.message },
   ]);
+  const notes = {reasoning:"",reasoningKind:"reasoning"};
+  let writingNotes = false, noteFrame = 0;
+  const paintNotes = () => {
+    noteFrame=0;
+    if (version===trialVersion && content?.isConnected && notes.reasoning)
+      showReasoning(answer,content,notes,{expanded:true,active:writingNotes});
+  };
   const live = view.liveReply((text) => {
     if (content?.isConnected && version === trialVersion) {
       view.renderAnswer(content, text, view.markdown, {
@@ -183,6 +192,16 @@ async function sendTrial(body, version) {
         const event = JSON.parse(frame);
         if (event.error) throw new Error(event.error);
         if (event.done) return event.done;
+        if (typeof event.reasoningDelta === "string" && event.reasoningDelta) {
+          notes.reasoning+=event.reasoningDelta;
+          notes.reasoningKind=event.reasoningKind;
+          writingNotes=true;
+          if (!noteFrame) noteFrame=requestAnimationFrame(paintNotes);
+        }
+        if (writingNotes && (event.delta || event.search)) {
+          writingNotes=false;
+          if (!noteFrame) noteFrame=requestAnimationFrame(paintNotes);
+        }
         if (event.search && content?.isConnected) {
           trace = event.search;
           view.replaceSearch(answer, content, trace);
@@ -195,6 +214,7 @@ async function sendTrial(body, version) {
     }
   } finally {
     live.cancel();
+    if (noteFrame) cancelAnimationFrame(noteFrame);
     reader.releaseLock();
   }
 }

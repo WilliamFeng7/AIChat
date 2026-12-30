@@ -8,6 +8,13 @@ import { withStoreLock, uniqueTmp } from "../../app/api/storelock";
 import { getServerSideConfig } from "../../app/config/server";
 import { resolveReasoningConfig } from "../../app/api/ccswitch/reasoning";
 import { teachingCompletion } from "../../app/api/teaching-completion";
+import {
+  appendReasoning,
+  finishReasoning,
+  savedReasoning,
+  type DisplayState,
+  type ReasoningKind,
+} from "../../app/api/reasoning-display";
 import type { SearchTrace } from "../../app/api/web-research";
 import { figureGuide, compactHistory, wantsArtwork } from "../../public/assets/figure-spec.mjs";
 
@@ -15,7 +22,16 @@ const limit = 3;
 const day = 86_400_000;
 const dir = process.env.DATA_DIR || path.join(process.cwd(), "data");
 const file = path.join(dir, "trials.json");
-type Turn = { id: string; question: string; answer: string; search?: SearchTrace; at: number };
+type Turn = {
+  id: string;
+  question: string;
+  answer: string;
+  search?: SearchTrace;
+  at: number;
+  reasoning?: string;
+  reasoningKind?: ReasoningKind;
+  reasoningMs?: number;
+};
 type Pending = { id: string; at: number; search?: SearchTrace; question?: string };
 type Trial = { created: number; network: string; turns: Turn[]; pending?: Pending };
 type Ledger = { salt: string; sessions: Record<string, Trial> };
@@ -87,12 +103,15 @@ function state(trial: Trial) {
     ...(trial.pending?.question ? { pendingQuestion: trial.pending.question } : {}),
     remaining: limit - trial.turns.length - Number(Boolean(trial.pending)),
     busy: Boolean(trial.pending),
-    turns: trial.turns.map(({ id, question, answer, search }) => ({
-      id,
-      question,
-      answer,
-      ...(search ? { search } : {}),
-    })),
+    turns: trial.turns.map(
+      ({ id, question, answer, search, reasoning, reasoningKind, reasoningMs }) => ({
+        id,
+        question,
+        answer,
+        ...(reasoning ? { reasoning, reasoningKind, reasoningMs } : {}),
+        ...(search ? { search } : {}),
+      }),
+    ),
   };
 }
 
@@ -101,6 +120,7 @@ async function reply(
   question: string,
   onSearch: (trace: SearchTrace) => void,
   onText?: (chunk: string) => void,
+  onReasoning?: (chunk: string, kind: ReasoningKind) => void,
 ) {
   const config = getServerSideConfig();
   const managed = await trialProvider();
@@ -117,7 +137,9 @@ async function reply(
     ]),
     { role: "user", content: question },
   ]).map(({ role, content }: { role: string; content: string }) => ({ role, content }));
-  const drawing = wantsArtwork(question) || messages.some((m: { content: string }) => /<svg\b/i.test(m.content));
+  const drawing =
+    wantsArtwork(question) || messages.some((m: { content: string }) => /<svg\b/i.test(m.content));
+  const display: DisplayState = { reasoning: "" };
   try {
     const result = await teachingCompletion({
       type: "openai",
@@ -125,8 +147,18 @@ async function reply(
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
       signal: AbortSignal.timeout(90_000),
       maxText: 64000,
-      onText,
-      onSearch,
+      onText: (chunk) => {
+        finishReasoning(display);
+        onText?.(chunk);
+      },
+      onSearch: (trace) => {
+        finishReasoning(display);
+        onSearch(trace);
+      },
+      onReasoning: (chunk, kind) => {
+        const added = appendReasoning(display, chunk, kind);
+        if (added) onReasoning?.(added, kind);
+      },
       body: {
         model,
         messages: [{ role: "system", content: figureGuide(messages) }, ...messages],
@@ -134,15 +166,16 @@ async function reply(
         stream_options: { include_usage: true },
         max_tokens: drawing ? 4096 : 1200,
         ...(new URL(base).hostname === "api.deepseek.com"
-          ? { thinking: { type: "disabled" } }
+          ? { thinking: { type: "enabled" } }
           : resolveReasoningConfig("", base, model).thinkingParam === "enable_thinking"
-            ? { enable_thinking: false }
+            ? { enable_thinking: true }
             : {}),
       },
     });
     if (!result.text.trim()) throw new Error("empty response");
     // The stream already has a hard size cap. Never slice off the final SVG tag on reload.
-    return { answer: result.text.trim(), search: result.search };
+    finishReasoning(display);
+    return { answer: result.text.trim(), search: result.search, ...savedReasoning(display) };
   } catch {
     throw new TrialError(502, "模型暂时无法回复，本轮未扣次数");
   }
@@ -273,6 +306,7 @@ export default async function handle(req: NextApiRequest, res: NextApiResponse) 
         question,
         progress,
         streaming ? (chunk) => emit({ delta: chunk }) : undefined,
+        streaming ? (chunk, kind) => emit({ reasoningDelta: chunk, reasoningKind: kind }) : undefined,
       );
       await saving;
       const snapshot = await edit((ledger) => {

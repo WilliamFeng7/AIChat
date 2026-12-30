@@ -1,3 +1,4 @@
+import { applyReplyFrame, showReasoning } from "/assets/response-notes.js?v=20261230b";
 import { excerptInfo, fileTokens, outgoingFile, requestBudget } from "/assets/context-budget.mjs?v=20261230a";
 import { mergeHistoryPins, mergeHistorySnapshot, conversationMarkdown, markdownFilename } from "/assets/conversation-tools.mjs?v=20261230a";
 import { moveLayout, revealContent } from "/assets/motion.js?v=20261230a";
@@ -1396,6 +1397,13 @@ function createAssistantTurn(msg = {}, phillipsPrompt = false) {
     row, bubble, stream,
     content: "",
     search: msg.search || null,
+    setReasoning(source, fresh = true) {
+      showReasoning(row, bubble, source, {
+        expanded: fresh && source.thoughtOpen !== false,
+        active: !!source.thinking,
+        onToggle: fresh ? open => { source.thoughtOpen = open; } : undefined,
+      });
+    },
     setSearch(trace) {
       api.search = trace;
       replaceSearch(row, bubble, trace);
@@ -1421,7 +1429,10 @@ function createAssistantTurn(msg = {}, phillipsPrompt = false) {
     showError(title, body, hintText, keepPartial = false) {
       api.setStatus("");
       api.failed = true;
-      if (!keepPartial) bubble.innerHTML = "";
+      if (!keepPartial) {
+        bubble.innerHTML = "";
+        copyBtn.remove();
+      }
       const err = document.createElement("div");
       err.className = "msg-error";
       const t = document.createElement("div");
@@ -1458,8 +1469,13 @@ function createAssistantTurn(msg = {}, phillipsPrompt = false) {
   });
   retryBtn.addEventListener("click", () => regenerate(false, row));
 
+  if (msg.reasoning || msg.reasoning_content)
+    api.setReasoning({...msg, reasoning: msg.reasoning || msg.reasoning_content}, false);
   if (msg.content) api.setContent(msg.content);
-  if (msg.interrupted) showIncomplete(row, msg.interrupted);
+  if (msg.interrupted) {
+    if (!msg.content) copyBtn.remove();
+    showIncomplete(row, msg.interrupted);
+  }
   if (msg.search) replaceSearch(row, bubble, msg.search);
 
   return api;
@@ -1569,7 +1585,7 @@ function renderConversation(conv, targetIndex = -1, lastRow = null) {
   const diagramRows = new Map();
   thread.querySelectorAll(":scope > .msg, :scope > .load-earlier").forEach(node => {
     if (node === lastRow) return;
-    if (sameConversation && node._msg?.role === "assistant" && node.querySelector(".answer-figure")) {
+    if (sameConversation && node._msg?.role === "assistant" && node.querySelector(".answer-figure,.thinking-panel")) {
       diagramRows.set(node._index, node);
     }
     node.remove();
@@ -1624,6 +1640,8 @@ function messageRange(conv, start, end, diagramRows) {
     let row;
     if (old && m.role === "assistant" && old.id === m.id && old.content === m.content &&
         old.model === m.model && old.providerId === m.providerId && old.interrupted === m.interrupted &&
+        old.reasoning === m.reasoning && old.reasoning_content === m.reasoning_content &&
+        old.reasoningKind === m.reasoningKind && old.reasoningMs === m.reasoningMs &&
         (old.search === m.search || JSON.stringify(old.search) === JSON.stringify(m.search))) {
       row = prior;
       row.classList.remove("search-hit");
@@ -1671,7 +1689,10 @@ function attachRunTurn(conv, run, fresh = false) {
   turn.row._question = conv.messages.findLast(message => message.role === "user");
   run.turn = turn;
   turn.setStreaming(true);
-  if (!run.content && run.thinking) turn.setStatus("正在思考");
+  if (run.reasoning) {
+    turn.setReasoning(run);
+    turn.setStatus("");
+  } else if (!run.content && run.thinking) turn.setStatus("正在思考");
   if (fresh) turn.row.classList.add("enter");
   if (run.replaceLast) {
     const old = $("#thread").lastElementChild;
@@ -2844,6 +2865,7 @@ async function runAssistant(conv, options = generationOptions(), replaceLast = f
     abort: new AbortController(), // 取消当前浏览器等待的启动请求
     content: "",
     thinking: false,
+    reasoning: "",
     failed: false,
     turn: null,
     lastUsage: null,
@@ -3009,19 +3031,17 @@ function subscribeRun(conv, run) {
       if (state.currentId === conv.id) renderConversation(conv);
     }
     const snapshot = typeof snap.content === "string";
-    if (snapshot) run.content = snap.content;
-    else if (typeof snap.delta === "string" && snap.offset === run.content.length) run.content += snap.delta;
-    else {
+    if (!applyReplyFrame(run, snap)) {
       es.close();
       retryRunConnection(conv, run);
       return;
     }
-    run.thinking = Boolean(snap.thinking || snap.reasoning);
     if (snap.usage) run.lastUsage = snap.usage;
     if (viewing()) {
+      if (run.reasoning || snapshot) run.turn.setReasoning(run);
       const searching = run.searchInfo?.steps?.some(step => step.status === "searching");
       if (run.content) run.turn.stream.update(run.content, snapshot);
-      else run.turn.setStatus(searching ? "" : run.thinking ? "正在思考" : "正在回复");
+      else run.turn.setStatus(searching || run.reasoning ? "" : run.thinking ? "正在思考" : "正在回复");
     }
 
     if (snap.status === "done" || snap.status === "stopped" || snap.status === "error") {
@@ -3054,7 +3074,8 @@ async function finalizeRun(conv, run, status, error) {
   run.finalizing = true;
   const viewing = () => state.currentId === conv.id && run.turn && run.turn.row.isConnected;
 
-  if (run.serverBased && (status === "idle" || run.content || run.searchInfo)) {
+  const hasOutput = run.content || run.searchInfo || run.reasoning?.trim();
+  if (run.serverBased && (status === "idle" || hasOutput)) {
     const remote = await mergeConvFromServer(conv.id);
     if (state.runs.get(conv.id) !== run) return;
     if (remote === undefined) {
@@ -3068,20 +3089,32 @@ async function finalizeRun(conv, run, status, error) {
       status = saved.interrupted === "stopped" ? "stopped" : saved.interrupted === "error" ? "error" : "done";
       if (status === "error") error = { title:"回复未完成", message:"连接中断，已保留收到的内容。" };
       run.content = saved.content || "";
+      run.reasoning = saved.reasoning || "";
+      run.reasoningKind = saved.reasoningKind;
+      run.reasoningMs = saved.reasoningMs;
       run.searchInfo = saved.search || run.searchInfo;
     }
   }
   clearTimeout(run.retryTimer);
   state.runs.delete(conv.id);
+  run.thinking = false;
+  if (viewing() && run.reasoning) run.turn.setReasoning(run);
   if (status === "idle") {
     status = "error";
     error = { title: "这条消息还没有回复", message: "服务器没有正在生成的回复。", hint: "点击「继续生成」重试这条消息。" };
   }
 
-  if (!run.serverBased && (run.content || run.searchInfo) && (!run.replaceLast || status==="done")) {
-    // 无痕 inline：服务器不写库，本地 append（不落盘，仅本次运行可见）
+  if (!run.serverBased && hasOutput && (!run.replaceLast || status === "done")) {
+    // Temporary replies, including their notes, stay in this tab's memory.
     if (run.replaceLast) conv.messages.pop();
-    conv.messages.push({ role: "assistant", model: run.model, providerId: run.providerId, content: run.content, search: run.searchInfo || undefined, ...(status === "done" ? {} : { interrupted: status }) });
+    conv.messages.push({
+      role: "assistant", model: run.model, providerId: run.providerId,
+      content: run.content, search: run.searchInfo || undefined,
+      ...(run.reasoning ? {
+        reasoning: run.reasoning, reasoningKind: run.reasoningKind, reasoningMs: run.reasoningMs,
+      } : {}),
+      ...(status === "done" ? {} : { interrupted: status }),
+    });
     conv.updatedAt = Date.now();
     if (run.lastUsage) conv.lastUsage = run.lastUsage;
   }
@@ -3110,7 +3143,6 @@ async function finalizeRun(conv, run, status, error) {
     return;
   }
 
-
   if (state.currentId === conv.id) {
     const current = currentConv();
     const saved = current?.messages.at(-1);
@@ -3122,8 +3154,12 @@ async function finalizeRun(conv, run, status, error) {
       if (saved.search && !live.search) live.setSearch(saved.search);
       live.setStreaming(false);
       live.setContent(saved.content);
+      if (saved.reasoning) live.setReasoning(saved, false);
       live.row._msg = saved;
-      if (saved.interrupted) showIncomplete(live.row, saved.interrupted);
+      if (saved.interrupted) {
+        if (!saved.content) live.row.querySelector(".act-copy")?.remove();
+        showIncomplete(live.row, saved.interrupted);
+      }
       lastRow = live.row;
     }
     renderConversation(current, -1, lastRow);
@@ -3184,6 +3220,7 @@ async function reattachServerRuns() {
       abort: new AbortController(),
       content: "",
       thinking: false,
+      reasoning: "",
       failed: false,
       turn: null,
       lastUsage: null,
