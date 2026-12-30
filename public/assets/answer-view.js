@@ -1,13 +1,13 @@
-import { revealFigure } from "./motion.js?v=20261213b";
-import { answerParts } from "./figure-spec.mjs?v=20261213b";
-export { asksForPhillips } from "./phillips.mjs?v=20261213b";
+import { revealFigure } from "./motion.js?v=20261230a";
+import { answerParts } from "./figure-spec.mjs?v=20261230a";
+export { asksForPhillips } from "./phillips.mjs?v=20261230a";
 const views = new WeakMap();
 // Load only the renderer used by this message. Native illustrations do not
 // need the graph layout, expression parser or interactive lesson components.
-function renderer(kind) {
+export function renderer(kind) {
   return kind === "svg"
-    ? import("./svg-view.js?v=20261213b")
-    : import("./figure-renderer.js?v=20261213b");
+    ? import("./svg-view.js?v=20261230a")
+    : import("./figure-renderer.js?v=20261230a");
 }
 function safeLink(value) {
   try {
@@ -178,6 +178,7 @@ export function renderAnswer(
   addCitations(parts, original, search);
   const prior = views.get(el) || [],
     next = [];
+  let drawingIndex = 0;
   parts.forEach((p, i) => {
     const type = p.text !== undefined ? "text" : "figure";
     const key =
@@ -199,6 +200,8 @@ export function renderAnswer(
       else el.append(node);
       v = { node, type, key: null };
     }
+    if (p.figure) v.node.dataset.drawingIndex = String(drawingIndex++);
+    else if (type === "figure") delete v.node.dataset.drawingIndex;
     if (v.key !== key) {
       v.key = key;
       if (type === "text") patchMarkdown(v.node, markdown(key));

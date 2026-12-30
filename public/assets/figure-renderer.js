@@ -1,8 +1,8 @@
-import { shareLabel } from "./organization.mjs?v=20261213b";
-import { flowLayout } from "./flow-layout.mjs?v=20261213b";
-import { figureTitle, summarizeFigure } from "./figure-spec.mjs?v=20261213b";
+import { shareLabel } from "./organization.mjs?v=20261230a";
+import { flowLayout } from "./flow-layout.mjs?v=20261230a";
+import { figureTitle, summarizeFigure } from "./figure-spec.mjs?v=20261230a";
 import { compileExpression } from "./plot-expression.mjs";
-import { figureFrame, html } from "./figure-frame.js?v=20261213b";
+import { figureFrame, html } from "./figure-frame.js?v=20261230a";
 
 const NS = "http://www.w3.org/2000/svg";
 const svg = (tag, attrs = {}, text) => {
@@ -1553,7 +1553,7 @@ function addSaveButton(figure, trigger) {
     button.classList.remove("is-saved");
     status.textContent = "";
     try {
-      const { saveFigure } = await import("./figure-export.js?v=20261213b");
+      const { saveFigure } = await import("./figure-export.js?v=20261230a");
       await saveFigure(figure, figure.querySelector(".figure-head > span").textContent);
       button.classList.add("is-saved");
       status.textContent = "已生成图片";

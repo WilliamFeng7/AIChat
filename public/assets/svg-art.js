@@ -1,5 +1,5 @@
-import { maxSvgChars } from "./svg-spec.mjs?v=20261213b";
-import { alignCrossing, motionOrigins } from "./svg-layout.js?v=20261213b";
+import { maxSvgChars } from "./svg-spec.mjs?v=20261230a";
+import { alignCrossing, motionOrigins } from "./svg-layout.js?v=20261230a";
 
 // A drawing is an isolated image. Never adopt the parsed nodes or their styles
 // into the page. Only this rebuilt document can be displayed or downloaded.

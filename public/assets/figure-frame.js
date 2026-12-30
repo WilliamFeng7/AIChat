@@ -1,4 +1,4 @@
-import { figureTitle } from "./figure-spec.mjs?v=20261213b";
+import { figureTitle } from "./figure-spec.mjs?v=20261230a";
 
 export const html = (tag, cls, txt) => {
   const node = document.createElement(tag);

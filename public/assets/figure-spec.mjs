@@ -1,4 +1,4 @@
-import { parseFigureData } from "./figure-input.mjs?v=20261213b";
+import { parseFigureData } from "./figure-input.mjs?v=20261230a";
 import {
   asksForPhillips,
   describePhillips,
@@ -6,14 +6,14 @@ import {
   phillipsFromScene,
   phillipsGuide,
   phillipsSpec,
-} from "./phillips.mjs?v=20261213b";
+} from "./phillips.mjs?v=20261230a";
 import {
   organization,
   organizationFromScene,
   executiveChart,
   organizationLines,
   organizationSummary,
-} from "./organization.mjs?v=20261213b";
+} from "./organization.mjs?v=20261230a";
 import {
   editableSvg,
   editingArt,
@@ -24,7 +24,7 @@ import {
   svgSpec,
   wantsArtwork,
   wantsMotion,
-} from "./svg-spec.mjs?v=20261213b";
+} from "./svg-spec.mjs?v=20261230a";
 export { wantsArtwork };
 function recentSvg(messages) {
   return messages.slice(-8).findLast((m) => m.role === "assistant" && /<svg\b/i.test(m.content || ""));
@@ -860,17 +860,21 @@ export function compactAnswer(text, limit = 175, forEdit = false) {
     .join("");
 }
 
+// History size depends on the purpose of the new turn. The composer's local
+// estimate and the request builder must use the same rules.
+export function historyIntent(text = "") {
+  return {
+    edit: editingArt(String(text).split("【附件：", 1)[0]),
+    sources: /来源|出处|引用|链接|查了什么|搜了什么|网站|sources?|citations?|links?/i.test(String(text)),
+  };
+}
+
 // Include source pointers on a follow-up about references, without resending retrieved text.
 export function compactHistory(messages, includeSources = true) {
   const lastUser = [...messages].reverse().find((m) => m.role === "user");
-  const edit = editingArt(String(lastUser?.content || "").split("【附件：", 1)[0])
-    ? recentSvg(messages)
-    : null;
-  const wantsSources =
-    includeSources &&
-    /来源|出处|引用|链接|查了什么|搜了什么|网站|sources?|citations?|links?/i.test(
-      String(lastUser?.content || ""),
-    );
+  const intent = historyIntent(lastUser?.content || "");
+  const edit = intent.edit ? recentSvg(messages) : null;
+  const wantsSources = includeSources && intent.sources;
   const recent = wantsSources
     ? [...messages].reverse().find((m) => m.role === "assistant" && m.search)
     : null;

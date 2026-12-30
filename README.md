@@ -1,3 +1,70 @@
+# AIChat
+
+AIChat 是基于 NextChat 开发的个人聊天应用。登录后，每个账号单独保存历史对话、附件、记忆和模型设置。访客可以试用三轮对话。
+
+## 在对话里看图、找图
+
+直接让模型画图，例如「用一张图解释光在水面如何折射，标出法线和两个角」。点击图形可以放大或保存。在侧栏打开**图示库**，按标题、图中文字或提问搜索。点击缩略图看大图，点击标题回到原回复。
+
+<figure>
+  <img src="docs/preview/gallery.png" width="720" alt="AIChat 图示库，展示山脊、菲利普斯曲线、光的折射和物体受力图">
+</figure>
+
+## 发送长文档
+
+添加文件后，点击文件名或输入框下方的用量圆环。可以选择全文、从开头或末尾按可用空间选取，或手动填写字符范围。发送前可预览，已发消息中的附件可核对选段。估算会考虑历史、草稿、图片、文件和指令，实际 token 数由模型服务商计算。
+
+<details>
+<summary>查看手机端的附件选段界面</summary>
+
+<img src="docs/preview/attachment.png" width="310" alt="深色模式下按剩余上下文选取讲义末尾">
+
+</details>
+
+以上截图使用本地示例对话。图示库只列出当前账号已保存的 AI 图示。无痕对话不会列入图示库。
+
+## 本地启动
+
+使用 Node.js 22 和 npm。在项目根目录运行以下命令。
+
+```sh
+npm ci
+npm run dev -- --hostname 127.0.0.1 --port 3100
+```
+
+打开 [本地 AIChat](http://localhost:3100)，创建账号后在设置中配置模型。也可以在启动前用 `.env.local` 配置站点服务。管理员配置和更多接口见 [项目维护说明](HANDOVER.md)。
+
+| 配置项 | 用途 |
+| --- | --- |
+| `CODE` | 注册邀请码。多个邀请码用逗号分隔 |
+| `BASE_URL`、`OPENAI_API_KEY`、`DEFAULT_MODEL` | 站点默认的 OpenAI 兼容服务和模型 |
+| `TRIAL_MODEL` | 指定试用模型。未指定时使用默认模型，试用会消耗站点额度 |
+| `DATA_DIR` | 账号和历史数据的持久化目录，默认为项目下的 `data/` |
+
+请将密钥和用户数据保留在本地。不要将 `.env.local`、`data/` 或自行指定的数据目录提交到仓库。
+
+## 验证修改
+
+```sh
+npm run typecheck
+npm test
+npm run build
+```
+
+首次进行浏览器回归时先安装 Chromium。下列命令会运行接口、并发和浏览器测试。测试服务使用临时数据目录和本地模拟模型，默认占用 3198、3199 端口。
+
+```sh
+npx playwright install --only-shell chromium
+npm run test:ui
+```
+
+[项目许可](LICENSE) · [第三方许可](LICENSES)
+
+---
+
+<details>
+<summary>上游 NextChat 的原始说明</summary>
+
 <div align="center">
 
 <a href='https://nextchat.club'>
@@ -480,3 +547,5 @@ If you want to add a new translation, read this [document](./docs/translation.md
 ## LICENSE
 
 [MIT](https://opensource.org/license/mit/)
+
+</details>

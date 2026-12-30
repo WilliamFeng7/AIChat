@@ -57,6 +57,18 @@ const server = http.createServer((req, res) => {
       let j = {};
       try { j = JSON.parse(body || "{}"); } catch {}
       const question = j.messages?.filter(m=>m.role==="user").at(-1)?.content;
+      if (question === "TEST-CONTEXT" || question === "TEST-RATE-LIMIT") {
+        res.writeHead(question === "TEST-CONTEXT" ? 400 : 429, {"Content-Type":"application/json"});
+        res.end(JSON.stringify({error:{message:question === "TEST-CONTEXT" ?
+          "context_length_exceeded: private-request-content" : "Too many requests"}}));
+        return;
+      }
+      if (question === "TEST-CONNECTION-LOST") {
+        res.writeHead(200, {"Content-Type":"text/event-stream"});
+        res.write("data: " + JSON.stringify({ choices:[{delta:{content:"已收到的段落"}}] }) + "\n\n");
+        setTimeout(()=>res.destroy(),100);
+        return;
+      }
       const terminalExamples = new Map([
         ["TEST-VISIBLE-REFUSAL", { delta:{ refusal:"服务商返回的说明" },finish_reason:"stop" }],
         ["TEST-PARTS", { delta:{content:[{type:"text",text:"分段"},{type:"reasoning",text:"private"},{type:"output_text",text:"正文"}]},finish_reason:"stop" }],

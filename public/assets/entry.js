@@ -1,4 +1,4 @@
-import { moveLayout, revealContent } from "./motion.js?v=20261213b";
+import { moveLayout, revealContent } from "./motion.js?v=20261230a";
 const el = (id) => document.getElementById(id);
 const form = el("entry-form");
 let register = false,
@@ -109,8 +109,8 @@ function trialRenderer() {
     });
     document.head.append(css, script);
     trialModules = Promise.all([
-      import("./answer-view.js?v=20261213b"),
-      import("./answer-markdown.js?v=20261213b"),
+      import("./answer-view.js?v=20261230a"),
+      import("./answer-markdown.js?v=20261230a"),
       math,
     ]).then(([view, { renderMarkdown }]) => ({ ...view, markdown: renderMarkdown }));
   }
@@ -234,7 +234,7 @@ function drawTrial(value) {
       const row = waiting,
         trace = value.pendingSearch;
       row._search = trace;
-      import("./answer-view.js?v=20261213b").then((view) => {
+      import("./answer-view.js?v=20261230a").then((view) => {
         if (!row.isConnected || !row.classList.contains("trial-pending") || row._search !== trace)
           return;
         const answer = row.querySelector(".trial-answer");

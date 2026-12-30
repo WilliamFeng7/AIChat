@@ -94,6 +94,9 @@ async function runCase(startNewChat) {
     // Allow the 80ms markdown render scheduled by the terminal snapshot to run.
     await page.waitForTimeout(200);
     assert.match(await error.textContent(), /Upstream unavailable/);
+    await error.getByRole("button",{name:"切换模型"}).click();
+    assert.equal(await page.locator("#model-btn").getAttribute("aria-expanded"),"true");
+    await page.keyboard.press("Escape");
     assert.equal(await page.locator("#thread .msg-assistant .bubble").last().innerText(), "Partial reply");
     assert.equal(request.providerId, "a");
     assert.equal(request.model, "model-a");
@@ -103,7 +106,9 @@ async function runCase(startNewChat) {
       await page.locator("#model-menu .menu-item").filter({hasText:"DEEPSEEK V4.1 FLASH"}).click();
       assert.equal(await page.locator("#model-name").textContent(), "DEEPSEEK V4.1 FLASH");
       await page.setViewportSize({width:375,height:780});
-      if (await page.locator("#sidebar:not(.collapsed)").count()) await page.locator("#btn-close-sidebar").click();
+      // The responsive drawer closes on the breakpoint change, including during layout animation.
+      await page.locator("#sidebar.collapsed[inert]").waitFor({state:"attached"});
+      assert.equal(await page.locator("#btn-open-sidebar").getAttribute("aria-expanded"),"false");
       await page.locator("#effort-btn").click();
       const effort = page.getByRole("menu",{name:"思考力度"});
       assert.equal(await effort.locator(".menu-title").textContent(), "DEEPSEEK V4.1 FLASH");

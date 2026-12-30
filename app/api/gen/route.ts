@@ -15,6 +15,7 @@ import {
   normalizeResponsesBody,
 } from "../ccswitch/normalize";
 import { teachingCompletion, ChatProviderError } from "../teaching-completion";
+import { describeFailure, type GenerationFailure } from "../provider-failure";
 import type { SearchTrace } from "../web-research";
 import { figureGuide, compactHistory } from "../../../public/assets/figure-spec.mjs";
 import { isConfirmedTextOnlyModel } from "../ccswitch/capabilities";
@@ -43,7 +44,7 @@ type GenRun = {
   content: string;
   reasoning: string;
   usage: Usage | null;
-  error: { status: number; message: string } | null;
+  error: GenerationFailure | null;
   searchInfo: SearchTrace | null;
   searchRevision: number;
   abort: AbortController;
@@ -65,7 +66,7 @@ type Starting = { abort: AbortController; requestId?: string; response: Promise<
 const starting: Map<string, Starting> = (globalThis as any).__startingGenRuns ||= new Map();
 
 /** 生成完成后把 assistant 消息写回 store：读-改-写最新文件，只动目标会话 */
-function writeBack(run: GenRun) {
+function writeBack(run: GenRun, outcome: GenRun["status"]) {
   return withStoreLock(async () => {
     const store = await readStore(run.workspace.dir);
     if (!store || !Array.isArray(store.conversations)) return;
@@ -77,6 +78,7 @@ function writeBack(run: GenRun) {
       model: run.model,
       providerId: run.providerId,
       content: run.content,
+      ...(outcome === "error" || outcome === "stopped" ? { interrupted: outcome } : {}),
       ...(run.searchInfo ? { search: run.searchInfo } : {}),
     };
     if (run.replacement) {
@@ -279,35 +281,47 @@ async function executeRun(
   run: GenRun,
   req: { url: string; headers: Record<string, string>; body: any },
 ) {
-  const timeout = setTimeout(() => run.abort.abort(), 10 * 60 * 1000);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    if (!run.abort.signal.aborted) {
+      timedOut = true;
+      run.abort.abort();
+    }
+  }, 10 * 60 * 1000);
   // 终态先入局部变量，写回 store 成功后再翻 run.status —— 保证客户端收到终态快照时数据已落库
   let finalStatus: GenRun["status"] = "done";
   try {
-    console.log("[Gen] start", run.convId, req.url);
+    console.log("[Gen] start", run.convId, run.providerType);
     await teachingCompletion({ type:run.providerType, ...req, signal:run.abort.signal,
       onText: chunk => { run.content += chunk; run.seq++; },
       onReasoning: chunk => { run.reasoning += chunk; run.seq++; },
       onUsage: usage => { run.usage = usage; run.seq++; },
       onSearch: trace => { run.searchInfo = trace; run.searchRevision++; run.seq++; },
     });
+    if (timedOut) throw new Error("timeout");
     finalStatus = run.abort.signal.aborted ? "stopped" : "done";
     if (finalStatus === "done" && !run.content.trim()) {
       finalStatus = "error";
       run.error = {status:502, message:"模型没有返回正文，请重新生成。"};
     }
   } catch (e: any) {
-    if (run.abort.signal.aborted || e?.name === "AbortError") {
+    if (!timedOut && run.abort.signal.aborted) {
       finalStatus = "stopped";
     } else {
       finalStatus = "error";
-      run.error = { status: e instanceof ChatProviderError ? e.status : 0, message: String(e?.message || e).slice(0, 600) };
+      run.error = describeFailure(e, {
+        status: e instanceof ChatProviderError ? e.status : undefined,
+        timeout: timedOut,
+        partial: !!run.content,
+        managed: managedId(run.providerId),
+      });
     }
   } finally {
     clearTimeout(timeout);
     // 完成/手动停止/中途出错且有内容 → 先写回 store，再向客户端亮终态
     if (!run.inline && (run.content || run.searchInfo) && (!run.replacement || finalStatus === "done")) {
       try {
-        await writeBack(run);
+        await writeBack(run, finalStatus);
       } catch {
         finalStatus = "error";
         run.error = { status: 500, message: "回复已生成，但保存失败。请先复制本次回复。" };

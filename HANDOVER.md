@@ -8,7 +8,7 @@
 
 - 前端：`public/index.html` + `public/assets/app.js`（无框架 ES 模块，另有 identity.js、history.js）+ `public/assets/app.css`
 - 后端：`app/api/` 下自建路由 + NextChat 原版代理路由
-- 版本号机制：`index.html` 里 `app.js?v=20261213b` / `app.css?v=20261213b`，每次改前端递增防缓存
+- 版本号机制：`index.html` 里 `app.js?v=20261230a` / `app.css?v=20261230a`，每次改前端递增防缓存
 
 ### 登录、试用与个人数据
 
@@ -35,8 +35,16 @@
 - 单条回复的复制按钮把图转成文字。整段对话复制和 Markdown 导出仍保留图示源码。放大图示后可用下载按钮保存当前视图，`figure-export.js` 按需加载，在浏览器内生成 PNG。选中状态不写入对话。
 - `node dev-tests/flow-layout-test.mjs` 检查节点与连线的几何位置。`node dev-tests/organization-test.mjs` 验证职位图兼容性。`node dev-tests/phillips-test.mjs` 验证学科选择、旧图恢复和逐字符输出。`node dev-tests/svg-test.mjs` 检查 SVG 协议、逐字符显示和追问摘要。`dev-tests/run.sh` 配好 Playwright 后还会检查触摸、键盘、复制、图片下载、延迟同步及双窗口历史。用 `ART_ENGINE=webkit` 可对 SVG 部分改用 WebKit 验证。
 
+### 附件与上下文
+
+- `context-budget.mjs` 根据实际选段、图片、已压缩的图示历史、记忆和指令估算下一轮输入。回复预留为窗口的八分之一，上限 4,096 tokens，仅用于前端提醒。上轮接口统计单独展示。
+- `context-panel.js` 负责选段。完整文本在发送前只保留于当前账号的本地草稿，无痕草稿仅保存在内存。提交时只把选中的文本和节选标注写入附件记录。历史中已被旧版截掉的尾部无法自动还原。
+- 请求超过估算时先展示确认面板。已知超出服务端附件或请求字节上限时，用户需要缩短范围或分批发送。PDF 转图片模式在模型请求前完成转换，未转换的页数不计入文本估算。
+- `provider-failure.ts` 区分服务商地址解析、证书、连接、限流和上下文错误。断流后保留已收到的文字和 `interrupted` 状态，不把底层连接报错写入历史。
+
 ### 历史对话
 
+- `figure-gallery.js` 按需从当前账号的已保存消息读取图示，支持按图名、图中文字和提问搜索。每页 8 张，只渲染接近可见区域的预览。点标题定位原消息中的对应图示。
 - 历史按置顶及最近活动时间排序。多轮对话旁的轮数按钮可以打开目录，按问题、回答、岗位、附件或图示标题定位原消息。后台同步不会主动切换当前对话。
 - 同账号其他窗口写入、窗口重新获得焦点、网络恢复或打开侧栏时，客户端会重新核对历史。可用侧栏刷新按钮强制重读。同一账号的记录按各自更新时间合并，显式删除时间优先于过期快照。
 - 在旧轮次重新生成或编辑问题会新建分支，复用截至该问题的上下文。最新回复在重新生成成功后替换，停止或失败保留原记录。
@@ -48,7 +56,7 @@
 - 构建上下文：`/opt/chatgpt-web/nextchat`；数据卷 `chatgpt-data:/app/data`（历史存档、试用账本、账号索引和个人数据）
 - 容器 env：`OPENAI_API_KEY`（阿里）、`BASE_URL=https://ws-<实例>.cn-beijing.maas.aliyuncs.com/compatible-mode`、`DEFAULT_MODEL=qwen3.7-plus`、`TAVILY_API_KEY`、`PORT=4000`、`HOSTNAME=0.0.0.0`、`CODE=<访问码>`、`--restart always`（各值见密码管理器）
 - 部署流程：本地 `tar` 打包 → scp 到 `/tmp` → ssh 解包 cp 进构建上下文 → **改了 `app/` 必须 `docker build -t chatgpt-web .` 然后 stop/rm/run（带全部原 env）**；只改 `public/` 已有文件可 `docker cp`，但**新增 public 文件必须 `docker restart` 才生效**（Next standalone 的坑）
-- 本地检查：`node --check public/assets/app.js` + `npx tsc --noEmit -p tsconfig.json` + `./dev-tests/run.sh`（接口回归，见第七节第 10 条）
+- 本地检查：`npm run typecheck` + `npm run test:ui` + `npm run build`（接口回归，见第七节第 10 条）
 
 ## 三、注册邀请码
 
@@ -90,7 +98,7 @@
 - **多服务商**：OpenAI 兼容（Chat Completions）/ **OpenAI Responses（Codex 中转）** / Anthropic / Google，粘贴 key 自动识别类型；先选 provider 再选模型；一键获取模型列表；每模型可编辑上下文长度（默认 1M，设置里以 M 为单位）；模型有启用开关（默认关，启用后才出现在选择器）
 - **模型检测**（2026-09-17 重写，底层换成 cc-switch 移植代码）：打开模型开关时向 `/api/probe` 要一次检测——连通性（任何 HTTP 响应都算通）、该平台的推理参数形态与档位映射、图片能力（确认过的纯文本名单，名单外 fail-open）。**结果只存内存不落盘**：关掉开关即丢弃，重新打开必定重新检测
 - **effort 选择**：输入栏按钮直接显示字母（low/high/max…），默认"模型自己决定"。档位怎么发由中转层按 平台 × 模型 翻译，菜单里所有档位始终可选
-- **上下文用量**：输入栏圆圈指示，hover 显示具体 token 数
+- **上下文用量**：悬停可查看估算，点击圆环可核对各部分占用并调整文件发送范围。
 - **图片**：上限 100 张；粘贴/**整窗口拖拽**（拖到浏览器窗口任意位置都能上传）/点击上传；HEIC（heic2any）、TIFF/DNG（UTIF）、SVG 自动转 PNG；5 张以上显示进度条；气泡图片单张下载 + 整组一键下载；缩略图高清
 - **文件**：PDF/Word/代码/Excel 解析成文本注入；斜杆 `/` 命令（输入任意位置可触发）→ PDF 转图片发送（≤50 页，气泡内显示转换进度，转好与其他图片一致）
 - **自动搜索与配图**：DeepSeek Flash 使用原生搜索，OpenAI Responses 使用内置网页搜索。兼容服务商可调用服务端搜索函数。浏览器负责显示原生 SVG 和交互图，普通追问只携带精简图意。

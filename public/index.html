@@ -7,9 +7,11 @@
 <link rel="icon" href="/favicon.ico" sizes="any">
 <style>html.checking-session body { visibility: hidden; }</style>
 <link rel="stylesheet" href="/assets/motion.css">
-<link rel="stylesheet" href="/assets/answer-markdown.css?v=20261213b">
-<link rel="stylesheet" href="/assets/figures.css?v=20261213b">
-<link rel="stylesheet" href="/assets/app.css?v=20261213b">
+<link rel="stylesheet" href="/assets/answer-markdown.css?v=20261230a">
+<link rel="stylesheet" href="/assets/figures.css?v=20261230a">
+<link rel="stylesheet" href="/assets/app.css?v=20261230a">
+<link rel="stylesheet" href="/assets/context.css?v=20261230a">
+<link rel="stylesheet" href="/assets/gallery.css?v=20261230a">
 <link rel="stylesheet" href="/assets/identity.css?v=20261202c">
 <link rel="stylesheet" href="/assets/vendor/katex.min.css">
 <link id="hljs-theme" rel="stylesheet" href="/assets/vendor/hljs-light.css">
@@ -45,6 +47,10 @@
         <input id="search-input" type="search" aria-keyshortcuts="Control+K Meta+K" aria-label="搜索对话、消息或附件名" placeholder="搜索对话或附件" autocomplete="off">
         <kbd id="search-shortcut" aria-hidden="true"></kbd>
       </div>
+      <button id="nav-gallery" type="button" class="side-row" aria-haspopup="dialog" aria-controls="gallery">
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2.5"/><circle cx="7" cy="7.5" r="1.3"/><path d="m3 14 4-3.5 3 3L14 9l3 3"/></svg>
+        图示库
+      </button>
       <button id="nav-memory" type="button" class="side-row" hidden><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h13a2 2 0 0 1 2 2v14H7a3 3 0 0 1-3-3V6a2 2 0 0 1 1-2Z"/><path d="M5 16h15M9 8h7M9 11h4"/></svg>个人记忆</button>
     </div>
 
@@ -117,6 +123,7 @@
       <div id="composer-notice" role="status" hidden></div>
       <form id="composer" class="composer">
         <div id="slash-menu" inert class="slash-menu hidden"></div>
+        <div id="budget-notice" role="status" hidden><span></span><button type="button">查看用量</button></div>
         <div id="attach-strip" class="attach-strip hidden"></div>
         <textarea id="input" rows="1" aria-label="聊天消息" placeholder="输入消息，或添加图片和文件"></textarea>
         <div class="composer-bar">
@@ -126,13 +133,14 @@
             </button>
             <input id="file-input" type="file" accept="image/*,.heic,.heif,.tif,.tiff,.dng,.svg,.pdf,.doc,.docx,.xlsx,.xls,.xlsm,.txt,.md,.markdown,.py,.js,.ts,.tsx,.jsx,.mjs,.json,.yaml,.yml,.toml,.xml,.html,.htm,.css,.scss,.sh,.java,.c,.h,.cpp,.hpp,.go,.rs,.rb,.php,.sql,.csv,.tsv,.log,.ini,.cfg,.conf,.vue,.swift,.kt,.lua,.r,.dart" multiple class="hidden">
           </div>
-          <span id="ctx-usage" class="ctx-usage hidden" title="上下文用量">
+          <button id="ctx-usage" type="button" class="ctx-usage hidden" title="上下文用量" aria-label="查看上下文用量" aria-controls="context-panel" aria-haspopup="dialog">
             <svg class="ctx-ring" viewBox="0 0 18 18" width="17" height="17" aria-hidden="true">
               <circle class="ctx-ring-bg" cx="9" cy="9" r="7"></circle>
               <circle class="ctx-ring-fill" id="ctx-ring-fill" cx="9" cy="9" r="7"></circle>
             </svg>
-            <span id="ctx-tip" class="ctx-tip"></span>
-          </span>
+            <span id="ctx-percent"></span>
+            <span id="ctx-tip" class="ctx-tip" aria-hidden="true"></span>
+          </button>
 
           <div class="effort-wrap">
             <button type="button" id="effort-btn" class="effort-btn" title="思考力度" aria-haspopup="menu" aria-expanded="false" aria-controls="effort-menu">
@@ -316,6 +324,61 @@
 
 <div id="history-actions-menu" class="history-actions-menu hidden" role="menu" aria-label="对话操作" inert></div>
 <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+<dialog id="gallery" aria-labelledby="gallery-heading">
+  <header>
+    <h2 id="gallery-heading">图示库</h2><span id="gallery-count" role="status"></span>
+    <form method="dialog"><button class="icon-btn" type="submit" aria-label="关闭图示库" autofocus>
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l12 12M16 4 4 16"/></svg>
+    </button></form>
+  </header>
+  <label class="gallery-search">
+    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4 4"/></svg>
+    <input type="search" id="gallery-query" aria-label="搜索图示" placeholder="搜索图名、图中文字或提问" autocomplete="off">
+  </label>
+  <div id="gallery-results"></div>
+  <footer hidden><button type="button" class="ghost-btn" id="gallery-prev">上一页</button><span id="gallery-page"></span><button type="button" class="ghost-btn" id="gallery-next">下一页</button></footer>
+</dialog>
+
+<dialog id="context-panel" aria-labelledby="budget-heading">
+  <header>
+    <h2 id="budget-heading">上下文用量</h2>
+    <form method="dialog"><button type="submit" class="icon-btn" aria-label="关闭用量面板" autofocus>
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l12 12M16 4 4 16"/></svg>
+    </button></form>
+  </header>
+  <div class="budget-body">
+    <div class="budget-overview">
+      <div id="budget-model"></div>
+      <div class="budget-amount"><strong id="budget-total"></strong><span id="budget-limit"></span></div>
+      <div class="budget-rail" aria-hidden="true"></div>
+      <div id="budget-legend"></div>
+      <p id="budget-advice" role="status"></p>
+      <p id="budget-last"></p>
+    </div>
+    <section id="budget-files" aria-label="选择发送内容" hidden>
+      <div class="budget-file-head"><label for="budget-file">发送范围</label><select id="budget-file"></select></div>
+      <div class="budget-range">
+        <label>从第 <input type="number" id="budget-start" inputmode="numeric" min="1" step="1" aria-label="开始字符"></label>
+        <label>到第 <input type="number" id="budget-end" inputmode="numeric" min="1" step="1" aria-label="结束字符"> 个字符</label>
+      </div>
+      <div class="budget-choices">
+        <button type="button" id="budget-all">全文</button>
+        <button type="button" id="budget-first">从头选取</button>
+        <button type="button" id="budget-tail">从末尾选取</button>
+        <button type="button" id="budget-prev" aria-label="上一段" title="上一段"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></svg></button>
+        <button type="button" id="budget-next" aria-label="下一段" title="下一段"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
+      </div>
+      <p id="budget-selection" role="status"></p>
+      <pre id="budget-preview" tabindex="0" aria-label="待发送的附件内容"></pre>
+    </section>
+  </div>
+  <footer>
+    <button type="button" class="ghost-btn" id="budget-switch">切换模型</button>
+    <button type="button" class="ghost-btn" id="budget-apply">保存范围</button>
+    <button type="button" class="primary-btn" id="budget-confirm">完成</button>
+  </footer>
+</dialog>
+
 <dialog id="attachment-preview" aria-labelledby="attachment-title">
   <div class="modal-head"><h2 id="attachment-title">附件文本</h2><form method="dialog"><button type="submit" class="ghost-btn">关闭</button></form></div>
   <div id="attachment-content" tabindex="0"></div>
@@ -349,6 +412,6 @@
 <div id="lightbox" inert class="lightbox hidden"><button id="lightbox-dl" class="lightbox-dl" type="button" title="下载图片"></button><img id="lightbox-img" alt="图片预览"></div>
 
 <script defer src="/assets/vendor/katex.min.js"></script>
-<script type="module" src="/assets/app.js?v=20261213b"></script>
+<script type="module" src="/assets/app.js?v=20261230a"></script>
 </body>
 </html>

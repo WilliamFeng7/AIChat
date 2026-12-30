@@ -35,10 +35,11 @@ export function conversationMarkdown(conversation) {
   for (const message of Array.isArray(conversation.messages) ? conversation.messages : []) {
     if (!message || (message.role !== "user" && message.role !== "assistant")) continue;
     lines.push("", "## " + (message.role === "user" ? "用户" : "助手"), "");
+    if (message.interrupted) lines.push(message.interrupted === "stopped" ? "> 已停止生成" : "> 回复中断，内容未完成", "");
     if (typeof message.content === "string") lines.push(message.content);
     const files = [...(message.images || []), ...(message.attachments || [])];
     if (files.length)
-      lines.push("", "附件：" + files.map((f) => literal(f.name || "未命名附件")).join("、"));
+      lines.push("", "附件：" + files.map((f) => literal(f.name || "未命名附件") + (f.excerpt ? "（" + literal(f.excerpt) + "）" : "")).join("、"));
     const search = message.search;
     const sources = [
       ...(search?.results || []),

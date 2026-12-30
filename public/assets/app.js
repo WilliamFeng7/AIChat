@@ -1,8 +1,9 @@
-import { mergeHistoryPins, mergeHistorySnapshot, conversationMarkdown, markdownFilename } from "/assets/conversation-tools.mjs?v=20261213b";
-import { moveLayout, revealContent } from "/assets/motion.js?v=20261213b";
+import { excerptInfo, fileTokens, outgoingFile, requestBudget } from "/assets/context-budget.mjs?v=20261230a";
+import { mergeHistoryPins, mergeHistorySnapshot, conversationMarkdown, markdownFilename } from "/assets/conversation-tools.mjs?v=20261230a";
+import { moveLayout, revealContent } from "/assets/motion.js?v=20261230a";
 import { deepSeekEffort, deepSeekLevels, isOfficialDeepSeekModel, modelDisplayName } from "/assets/model-info.mjs";
-import { asksForPhillips, liveReply, renderAnswer, replaceSearch } from "/assets/answer-view.js?v=20261213b";
-import { answerForCopy, compactAnswer, compactHistory } from "/assets/figure-spec.mjs?v=20261213b";
+import { asksForPhillips, liveReply, renderAnswer, replaceSearch } from "/assets/answer-view.js?v=20261230a";
+import { answerForCopy, compactAnswer, compactHistory } from "/assets/figure-spec.mjs?v=20261230a";
 /* ============================================================
    ChatGPT 克隆 — 前端逻辑（原生 ES Module）
    后端：NextChat 裁剪版 API（同源 /api/<provider>/*）
@@ -10,8 +11,8 @@ import { answerForCopy, compactAnswer, compactHistory } from "/assets/figure-spe
    支持图片上传（压缩后存 IndexedDB，随消息发送）
    ============================================================ */
 
-import { matchHistory, conversationTurns } from "/assets/history.js?v=20261213b";
-import { renderMarkdown } from "/assets/answer-markdown.js?v=20261213b";
+import { matchHistory, conversationTurns } from "/assets/history.js?v=20261230a";
+import { renderMarkdown } from "/assets/answer-markdown.js?v=20261230a";
 import {
   initializeIdentity, workspaceStorage, workspaceId, workspaceFetch,
   imageDatabaseName, mountAccountSettings, hasPersonalAccount, renderPersonalNotes, nextNoteTime,
@@ -710,6 +711,7 @@ function activateComposerDraft(conv) {
   const privateChat = conv ? !!conv.ephemeral : state.incognito;
   const key = conv?.id || (privateChat ? "private:new" : "new");
   if (composerDraft.key === key) return;
+  $("#context-panel")?.close();
   let draft = composerDrafts.get(key);
   if (!draft) {
     draft = { key, private: privateChat, text: "", images: [], files: [], pdfMode: false };
@@ -827,7 +829,7 @@ function renderAttachStrip() {
     item.className = "attach-file" + (f.pending ? " pending" : "");
     item.title = f.kind === "pdfimg"
       ? `${f.name}（发送时逐页转成图片）`
-      : f.pending ? `${f.name}（解析中…）` : `${f.name}（${fmtK(estimateTokens(f.text))} tokens）`;
+      : f.pending ? `${f.name}（解析中…）` : `${f.name}（约 ${fmtK(fileTokens(f))} tokens）`;
     // 类型徽标：PDF 红 / Word 蓝 / Excel 绿 / 代码文本灰，一眼识别文件类型
     const isPdf = f.kind === "pdf" || f.kind === "pdfimg";
     const icon = document.createElement("span");
@@ -842,7 +844,7 @@ function renderAttachStrip() {
     sub.className = "file-sub";
     sub.textContent = f.kind === "pdfimg"
       ? `发送时转为图片 · ${fmtBytes(f.size)}`
-      : f.pending ? "解析中…" : `${fmtK(estimateTokens(f.text))} tokens`;
+      : f.pending ? "解析中…" : `${excerptInfo(f) ? "节选 · " : ""}约 ${fmtK(fileTokens(f))} tokens`;
     main.append(name, sub);
     const rm = document.createElement("button");
     rm.type = "button";
@@ -856,7 +858,19 @@ function renderAttachStrip() {
       updateSendBtn();
       updateCtxUsage($("#input").value);
     });
-    item.append(icon, main, rm);
+    if (f.pending || f.kind === "pdfimg") item.append(icon, main);
+    else {
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "file-open";
+      open.setAttribute("aria-label", "预览和选段 " + f.name);
+      open.setAttribute("aria-haspopup", "dialog");
+      open.onclick = () => showBudget(f.id);
+      open.append(icon, main);
+      item.append(open);
+    }
+    rm.setAttribute("aria-label", "移除 " + f.name);
+    item.append(rm);
     strip.append(item);
   });
 }
@@ -937,20 +951,15 @@ async function extractFileText(file) {
   }
   if (ext === "doc") throw new Error("老版 .doc 不支持，请另存为 .docx 再上传");
 
-  // Excel：所有工作表转 CSV 文本（超长截断，防一次塞爆上下文）
+  // Keep all sheets available locally until the user selects the text to send.
   if (/^(xlsx|xls|xlsm|csv)$/i.test(ext) && !TEXT_EXTS.has(ext)) {
     const XLSX = await loadXLSX();
     const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
     const parts = [];
-    let total = 0;
     for (const sheetName of wb.SheetNames) {
       const csv = XLSX.utils.sheet_to_csv(wb.Sheets[sheetName]);
       parts.push(`【工作表：${sheetName}】\n${csv}`);
-      total += csv.length;
-      if (total > 200000) {
-        parts.push("（表格内容过长，已截断）");
-        break;
-      }
+
     }
     return { kind: "excel", text: parts.join("\n\n") };
   }
@@ -1005,11 +1014,9 @@ async function prepareDraftFiles(files, owner) {
     refreshComposer(owner);
     try {
       const { kind, text } = await extractFileText(file);
-      const trimmed = text.replace(/\n{3,}/g, "\n\n").trim();
-      if (!trimmed) throw new Error("没解析出文字内容（扫描件/空文件）");
+      if (!text.trim()) throw new Error("没解析出文字内容（扫描件/空文件）");
       draft.kind = kind;
-      // 截断保护：单个文件最多 20 万字符，超出部分截掉并标注
-      draft.text = trimmed.length > 200000 ? trimmed.slice(0, 200000) + "\n\n…（文件过长，已截断）" : trimmed;
+      draft.text = text.replace(/\r\n?/g, "\n");
       draft.size = draft.text.length;
     } catch (e) {
       owner.files = owner.files.filter((x) => x.id !== draft.id);
@@ -1429,6 +1436,18 @@ function createAssistantTurn(msg = {}, phillipsPrompt = false) {
       hint.hidden = !hintText;
       err.setAttribute("role", "alert");
       err.append(t, b, hint);
+      if (state.providers.some(p => p.models?.some(m => m.enabled !== false && (p.id !== state.settings.activeProviderId || m.id !== currentModel())))) {
+        const change = document.createElement("button");
+        change.className = "ghost-btn small error-change-model";
+        change.type = "button";
+        change.textContent = "切换模型";
+        change.onclick = event => {
+          event.stopPropagation();
+          $("#model-btn").focus({preventScroll:true});
+          $("#model-btn").click();
+        };
+        err.append(change);
+      }
       row.querySelector(".msg-error")?.remove();
       actions.before(err);
     },
@@ -1440,9 +1459,23 @@ function createAssistantTurn(msg = {}, phillipsPrompt = false) {
   retryBtn.addEventListener("click", () => regenerate(false, row));
 
   if (msg.content) api.setContent(msg.content);
+  if (msg.interrupted) showIncomplete(row, msg.interrupted);
   if (msg.search) replaceSearch(row, bubble, msg.search);
 
   return api;
+}
+
+function showIncomplete(row, reason) {
+  if (row.querySelector(".incomplete-reply")) return;
+  const notice = document.createElement("p");
+  notice.className = "incomplete-reply";
+  notice.textContent = reason === "stopped" ? "已停止生成" : "回复中断，以上为已收到的部分。";
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = "重新生成";
+  retry.onclick = () => regenerate(false, row);
+  notice.append(retry);
+  row.querySelector(".msg-actions").before(notice);
 }
 
 /** 填充用户气泡内容（图片行 / 文件行 / 文本 / PDF 转换进度），转换完成后可整体重绘；
@@ -1467,9 +1500,9 @@ function fillUserBubble(bubble, msg, row) {
       icon.className = "file-ico";
       icon.textContent = a.kind === "pdf" ? "PDF" : a.kind === "word" ? "W" : a.kind === "excel" ? "XLS" : "</>";
       const name = document.createElement("span");
-      name.textContent = a.name;
+      name.textContent = a.name + (a.excerpt ? " · 节选" : "");
       chip.append(icon, name);
-      chip.title = `查看提取的文本 · ${a.name}`;
+      chip.title = `查看实际发送的文本 · ${a.name}${a.excerpt ? " · " + a.excerpt : ""}`;
       filesRow.append(chip);
     });
     bubble.append(filesRow);
@@ -1590,7 +1623,7 @@ function messageRange(conv, start, end, diagramRows) {
     const old = prior?._msg;
     let row;
     if (old && m.role === "assistant" && old.id === m.id && old.content === m.content &&
-        old.model === m.model && old.providerId === m.providerId &&
+        old.model === m.model && old.providerId === m.providerId && old.interrupted === m.interrupted &&
         (old.search === m.search || JSON.stringify(old.search) === JSON.stringify(m.search))) {
       row = prior;
       row.classList.remove("search-hit");
@@ -2477,58 +2510,73 @@ async function resolveMessages(messages) {
 
 /* ---------------- 上下文用量 ---------------- */
 
-function estimateTokens(text) {
-  if (!text) return 0;
-  const cjk = (text.match(/[一-鿿豈-﫿　-〿]/g) || []).length;
-  return Math.ceil(cjk + (text.length - cjk) / 4);
-}
-
-function estimateConvTokens(conv) {
-  if (!conv) return 0;
-  return conv.messages.reduce(
-    (s, m) =>
-      s +
-      estimateTokens(m.content) +
-      4 +
-      (m.images?.length || 0) * 1100 +
-      (m.attachments || []).reduce((x, a) => x + Math.ceil((a.size || 0) / 3) + 10, 0),
-    0
-  );
-}
-
-function updateCtxUsage(draft) {
-  const el = $("#ctx-usage");
-  if (!el) return;
+function draftBudget(files = composerDraft.files, text = $("#input").value) {
   const conv = currentConv();
-  const isEmpty = !conv || conv.messages.length === 0;
-  const hasDraft = (draft || "").trim() || composerDraft.images.length || composerDraft.files.length;
-  if (isEmpty && !hasDraft) {
+  return requestBudget({
+    messages: conv?.messages, text, files, photos: composerDraft.images.length,
+    limit: activeCtxLength(), ignorePhotos: isConfirmedTextOnlyModel(currentModel()),
+    memory: buildMemoryPrompt(conv || {ephemeral: state.incognito}),
+    ephemeral: conv ? !!conv.ephemeral : state.incognito,
+  });
+}
+
+async function showBudget(selected, fromSend = false, acceptTextOnly = false) {
+  const owner = composerDraft, conv = currentConv();
+  if (owner.sending || owner.loading || owner.adding) return;
+  const provider = activeProvider(), id = currentModel(), input = $("#input").value;
+  const stamp = conv?.updatedAt, files = owner.files.slice();
+  const stale = () => composerDraft !== owner || owner.discarded || owner.sending || owner.adding ||
+    currentConv() !== conv || conv?.updatedAt !== stamp || activeProvider()?.id !== provider?.id ||
+    id !== currentModel() || input !== $("#input").value ||
+    owner.files.length !== files.length || files.some((file,i) => file !== owner.files[i]);
+  let openContext;
+  try { ({ openContext } = await import("/assets/context-panel.js?v=20261230a")); }
+  catch { toast("无法加载用量面板，草稿已保留，请刷新后重试"); return; }
+  if (stale()) return;
+  openContext({
+    files, selected, fromSend, usage: conv?.lastUsage, model: modelName(provider, id),
+    estimate: draftBudget,
+    switchModel: () => $("#model-btn").click(),
+    save: (draft, send) => {
+      if (stale()) { toast("对话或模型已变化，请重新确认发送范围"); return false; }
+      if (draft.some((f,i) => f.range !== files[i].range)) {
+        owner.files = draft;
+        saveDraftAttachments(owner);
+        refreshComposer(owner);
+      }
+      if (send) sendMessage(undefined, acceptTextOnly, true);
+      return true;
+    },
+  });
+}
+
+function updateCtxUsage(draft = $("#input").value) {
+  const el = $("#ctx-usage");
+  const notice = $("#budget-notice");
+  const conv = currentConv();
+  const hasDraft = !!(draft.trim() || composerDraft.images.length || composerDraft.files.length);
+  notice.hidden = true;
+  if ((!conv?.messages?.length && !hasDraft) || !state.providers.length) {
     el.classList.add("hidden");
     return;
   }
-  let used;
-  let real = false;
-  if (state.lastUsage) {
-    used = state.lastUsage.prompt + state.lastUsage.completion;
-    real = true;
-  } else {
-    used =
-      estimateConvTokens(conv) +
-      estimateTokens(draft || "") +
-      composerDraft.images.length * 1100 +
-      composerDraft.files.reduce((s, f) => s + estimateTokens(f.text) + 10, 0);
-  }
-  const total = activeCtxLength();
-  const frac = Math.min(1, used / total);
-  const pct = Math.min(100, Math.round(frac * 100));
-  const C = 2 * Math.PI * 7; // 圆环周长（r=7）
-  $("#ctx-ring-fill").style.strokeDashoffset = (C * (1 - frac)).toFixed(2);
+  const b = draftBudget(composerDraft.files, draft);
+  const pct = Math.round(b.used * 100 / b.total);
+  $("#ctx-ring-fill").style.strokeDashoffset = (Math.PI * 14 * (1-b.fraction)).toFixed(2);
+  $("#ctx-percent").textContent = b.available < 0 || pct >= 60 || composerDraft.files.length ? pct + "%" : "";
   el.classList.toggle("warn", pct >= 60 && pct < 85);
   el.classList.toggle("over", pct >= 85);
   el.classList.remove("hidden");
-  const info = `上下文：约 ${fmtK(used)} / ${fmtK(total)} tokens（${pct}%）${real ? "· 接口统计" : "· 本地估算"}`;
+  const info = "预计输入 " + b.used.toLocaleString("en-US") + " / " + b.total.toLocaleString("en-US") + " tokens";
   $("#ctx-tip").textContent = info;
   el.title = info;
+  el.setAttribute("aria-label", "查看上下文用量，" + info);
+  if (hasDraft && (b.available < 0 || b.blocked) && !composerDraft.adding && !composerDraft.sending && !state.runs.has(conv?.id)) {
+    notice.hidden = false;
+    const warning = b.blocked || "为回复留出空间，建议减少约 " + fmtK(-b.available) + " tokens";
+    if (notice.firstElementChild.textContent !== warning) notice.firstElementChild.textContent = warning;
+    notice.lastElementChild.textContent = b.documents ? "调整选段" : "查看用量";
+  }
 }
 
 /* ---------------- 发送与流式 ---------------- */
@@ -2640,7 +2688,7 @@ function needsImageChoice() {
      currentConv()?.messages.some((m) => m.images?.length));
 }
 
-async function sendMessage(text, acceptTextOnly = false) {
+async function sendMessage(text, acceptTextOnly = false, reviewed = false) {
   if (navigator.onLine === false) { updateSendBtn(); return; }
   if (needsImageChoice() && !acceptTextOnly) { $("#model-btn").click(); return; }
   const owner = composerDraft;
@@ -2660,6 +2708,12 @@ async function sendMessage(text, acceptTextOnly = false) {
 
   let conv = currentConv();
   if (conv && state.runs.has(conv.id)) return; // 这个窗口正在生成，等它完成（其他窗口不受影响）
+  // Check before changing the conversation, writing attachment IDs or clearing the draft.
+  const budget = draftBudget(files, text);
+  if (budget.blocked || (!reviewed && budget.available < 0)) {
+    await showBudget(undefined, true, acceptTextOnly);
+    return;
+  }
   if (!conv) {
     conv = { id: uid(), createdAt: Date.now(), title: text ? text.slice(0, 20) : "[附件]", messages: [], updatedAt: Date.now() };
     if (state.incognito) conv.ephemeral = true; // 无痕模式：不落盘
@@ -2709,8 +2763,9 @@ async function submitPreparedMessage(conv, owner, options, text, images, textFil
   const msgFiles = [];
   for (const f of textFiles) {
     try {
-      await saveAttachment(f.id, f.text, conv.ephemeral);
-      msgFiles.push({ id: f.id, name: f.name, kind: f.kind, size: f.size });
+      const {text: selected, ...meta} = outgoingFile(f);
+      await saveAttachment(f.id, selected, conv.ephemeral);
+      msgFiles.push(meta);
     } catch {
       toast("文件没有保存，草稿已保留");
       return;
@@ -3010,7 +3065,8 @@ async function finalizeRun(conv, run, status, error) {
     }
     const saved = remote?.messages.at(-1);
     if (status === "idle" && saved?.role === "assistant") {
-      status = "done";
+      status = saved.interrupted === "stopped" ? "stopped" : saved.interrupted === "error" ? "error" : "done";
+      if (status === "error") error = { title:"回复未完成", message:"连接中断，已保留收到的内容。" };
       run.content = saved.content || "";
       run.searchInfo = saved.search || run.searchInfo;
     }
@@ -3020,6 +3076,14 @@ async function finalizeRun(conv, run, status, error) {
   if (status === "idle") {
     status = "error";
     error = { title: "这条消息还没有回复", message: "服务器没有正在生成的回复。", hint: "点击「继续生成」重试这条消息。" };
+  }
+
+  if (!run.serverBased && (run.content || run.searchInfo) && (!run.replaceLast || status==="done")) {
+    // 无痕 inline：服务器不写库，本地 append（不落盘，仅本次运行可见）
+    if (run.replaceLast) conv.messages.pop();
+    conv.messages.push({ role: "assistant", model: run.model, providerId: run.providerId, content: run.content, search: run.searchInfo || undefined, ...(status === "done" ? {} : { interrupted: status }) });
+    conv.updatedAt = Date.now();
+    if (run.lastUsage) conv.lastUsage = run.lastUsage;
   }
 
   if (status === "error") {
@@ -3038,7 +3102,7 @@ async function finalizeRun(conv, run, status, error) {
         !!run.content
       );
     }
-    if (viewing() && (error?.status === 401 || error?.status === 403)) {
+    if (viewing() && !run.providerId?.startsWith("managed-") && (error?.status === 401 || error?.status === 403)) {
       openSettings("鉴权失败：请检查该服务商的 API Key");
     }
     syncSendUI();
@@ -3046,13 +3110,6 @@ async function finalizeRun(conv, run, status, error) {
     return;
   }
 
-  if (!run.serverBased && (run.content || run.searchInfo) && (!run.replaceLast || status==="done")) {
-    // 无痕 inline：服务器不写库，本地 append（不落盘，仅本次运行可见）
-    if (run.replaceLast) conv.messages.pop();
-    conv.messages.push({ role: "assistant", model: run.model, providerId: run.providerId, content: run.content, search: run.searchInfo || undefined });
-    conv.updatedAt = Date.now();
-    if (run.lastUsage) conv.lastUsage = run.lastUsage;
-  }
 
   if (state.currentId === conv.id) {
     const current = currentConv();
@@ -3066,6 +3123,7 @@ async function finalizeRun(conv, run, status, error) {
       live.setStreaming(false);
       live.setContent(saved.content);
       live.row._msg = saved;
+      if (saved.interrupted) showIncomplete(live.row, saved.interrupted);
       lastRow = live.row;
     }
     renderConversation(current, -1, lastRow);
@@ -3147,7 +3205,7 @@ function sweepPendingJobs() {
   state.conversations.forEach((conv) => {
     if (conv.ephemeral || !conv.messages?.length) return;
     const last = conv.messages[conv.messages.length - 1];
-    if (last.role !== "assistant" || !(last.content || "").trim()) return;
+    if (last.role !== "assistant" || last.interrupted || !(last.content || "").trim()) return;
     const firstUser = conv.messages.find((m) => m.role === "user");
     const userRounds = conv.messages.filter((m) => m.role === "user").length;
     // 标题仍是「首条消息前 20 字」的默认值 → 上一轮没来得及生成标题
@@ -3676,7 +3734,8 @@ function renderModelMenu() {
       name.textContent = modelDisplayName(m.id, m.displayName);
       const detail = document.createElement("span");
       detail.className = "m-ctx";
-      detail.textContent = (isConfirmedTextOnlyModel(m.id) ? "纯文本 · " : "") + fmtK(m.ctx || guessCtx(m.id));
+      detail.textContent = (isConfirmedTextOnlyModel(m.id) ? "纯文本 · " : "") + (m.ctx && m.ctx % 1024 === 0 && m.ctx < 1048576 ? (m.ctx / 1024) + "K" : fmtK(m.ctx || guessCtx(m.id)));
+      detail.title = (m.ctx || guessCtx(m.id)).toLocaleString("en-US") + " tokens";
       item.append(name, detail);
       item.addEventListener("click", () => {
         pickedChatLocally = true;
@@ -4603,7 +4662,7 @@ function renderEffortMenu() {
 /* ---------------- 侧边栏开合 ---------------- */
 
 function setSidebar(closed, persist = true) {
-  if (persist) {
+  if (persist && window.innerWidth > 768) {
     state.settings.sidebarClosed = closed;
     saveSettings();
   }
@@ -5314,6 +5373,9 @@ async function boot() {
 
   const closed = window.innerWidth <= 768 ? true : !!state.settings.sidebarClosed;
   setSidebar(closed, false);
+  matchMedia("(max-width: 768px)").addEventListener("change", ({matches}) => {
+    setSidebar(matches || !!state.settings.sidebarClosed, false);
+  });
   bindThreadScroll();
 
   // 先用本地缓存秒开首屏；服务器同步 / 配置 / 模型列表全部后台进行
@@ -5530,6 +5592,41 @@ async function boot() {
       if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }
   });
+  $("#nav-gallery").addEventListener("click", async () => {
+    try {
+      const {openGallery} = await import("/assets/figure-gallery.js?v=20261230a");
+      openGallery({
+        conversations:state.conversations,
+        goTo(item) {
+          const conv = state.conversations.find(c => c.id === item.convId && !c.ephemeral);
+          const message = conv?.messages?.[item.index];
+          if (message?.role !== "assistant" || message.content !== item.raw) {
+            toast("这张图所在的回复已经更新，请重新打开图示库");
+            return;
+          }
+          switchConversation(item.convId, item.index);
+          const row = [...$("#thread").querySelectorAll(".msg")].find(el => el._msg === message);
+          if (!row) return;
+          const focus = () => {
+            const target = row.querySelector('[data-drawing-index="' + item.position + '"]');
+            if (!target?.isConnected || row.querySelector(".figure-pending")) return false;
+            focusHistoryMessage(target);
+            target.querySelector(".figure-expand")?.focus({preventScroll:true});
+            return true;
+          };
+          // An older reply can contain several pictures loaded by different renderers.
+          requestAnimationFrame(() => {
+            if (!row.isConnected || focus()) return;
+            const observer = new MutationObserver(() => {
+              if (focus() || !row.isConnected) {observer.disconnect();clearTimeout(expire);}
+            });
+            const expire = setTimeout(() => observer.disconnect(), 5000);
+            observer.observe(row, {childList:true,subtree:true});
+          });
+        },
+      });
+    } catch { toast("暂时无法打开图示库，请刷新重试"); }
+  });
   $("#refresh-history").addEventListener("click", () => refreshHistory(true));
   $("#search-input").addEventListener("keydown", (event) => {
     if (!event.isComposing && event.key === "Escape") {
@@ -5537,6 +5634,8 @@ async function boot() {
       clearHistoryFilters();
     }
   });
+  $("#ctx-usage").addEventListener("click", () => showBudget());
+  $("#budget-notice button").addEventListener("click", () => showBudget());
   $("#filter-files").addEventListener("click", (event) => {
     const button = event.currentTarget;
     button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));

@@ -1,4 +1,4 @@
-import { answerParts, compactAnswer, figureTitle } from "./figure-spec.mjs?v=20261213b";
+import { answerParts, compactAnswer, figureTitle } from "./figure-spec.mjs?v=20261230a";
 
 // Do not parse the same diagram on every search keystroke, or expose its drawing commands.
 const previews = new WeakMap();

@@ -236,8 +236,8 @@ async function exercise(page, trial) {
 
 async function animation(page) {
   await page.evaluate(async () => {
-    const { buildFigure } = await import("/assets/svg-view.js?v=20261213b");
-    const { figureSpec } = await import("/assets/figure-spec.mjs?v=20261213b");
+    const { buildFigure } = await import("/assets/svg-view.js?v=20261230a");
+    const { figureSpec } = await import("/assets/figure-spec.mjs?v=20261230a");
     const svg =
       '<svg viewBox="0 0 320 140"><title>往复运动</title><g>' +
       '<animateTransform attributeName="transform" type="translate" dur="1.4s" values="0 0;190 0;0 0" repeatCount="indefinite"/>' +

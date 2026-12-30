@@ -60,6 +60,7 @@ node dev-tests/flow-layout-test.mjs || exit 1
 node dev-tests/organization-test.mjs || exit 1
 node dev-tests/phillips-test.mjs || exit 1
 node dev-tests/svg-test.mjs || exit 1
+node dev-tests/context-test.mjs || exit 1
 node dev-tests/teaching-test.mjs || exit 1
 echo "==> 运行接口集成测试"
 node dev-tests/api-test.mjs
@@ -75,6 +76,7 @@ if [ -n "${PLAYWRIGHT_MODULE:-}" ]; then
   node dev-tests/teaching-ui-test.mjs || exit 1
   node dev-tests/svg-ui-test.mjs || exit 1
   node dev-tests/motion-ui-test.mjs || exit 1
+  node dev-tests/workspace-ui-test.mjs || exit 1
 fi
 
 echo "==> 结果: 账号测试 rc=$ACCOUNT_RC, 接口测试 rc=$API_RC, 压力测试 rc=$STRESS_RC"

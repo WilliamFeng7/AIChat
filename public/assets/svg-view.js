@@ -1,6 +1,6 @@
-import { figureFrame } from "./figure-frame.js?v=20261213b";
-import { summarizeFigure } from "./figure-spec.mjs?v=20261213b";
-import { prepareSvg, svgUrl } from "./svg-art.js?v=20261213b";
+import { figureFrame } from "./figure-frame.js?v=20261230a";
+import { summarizeFigure } from "./figure-spec.mjs?v=20261230a";
+import { prepareSvg, svgUrl } from "./svg-art.js?v=20261230a";
 
 const artwork = new WeakMap();
 function icon(path) {
@@ -60,6 +60,7 @@ function mountArt(figure, _head, trigger, spec) {
     let playing = false;
     const toggle = (animate) => {
       playing = animate;
+      button.dataset.playing = String(playing);
       image.src = svgUrl(playing ? art.xml : art.still);
       button.replaceChildren(playing ? stop : play);
       button.title = playing ? "显示静态图" : "播放动画";
@@ -94,7 +95,7 @@ function artViewer(figure, trigger) {
       if (button.hasAttribute("aria-busy")) return;
       button.setAttribute("aria-busy", "true");
       try {
-        const { saveArt } = await import("./figure-export.js?v=20261213b");
+        const { saveArt } = await import("./figure-export.js?v=20261230a");
         if (!button.isConnected) return;
         await saveArt(art, title, format);
         status.textContent = "已生成 " + label;

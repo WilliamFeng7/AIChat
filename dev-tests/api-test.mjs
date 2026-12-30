@@ -154,6 +154,22 @@ async function main() {
   const sLast = g.data?.conv?.messages?.at(-1);
   check("中断的部分内容仍写回", sLast?.role === "assistant" && sLast.content.length > 0 && sLast.content.length < 30, JSON.stringify(sLast));
 
+  check("停止生成的标记随回复保存", sLast?.interrupted === "stopped");
+
+  for (const [prompt, title] of [["TEST-CONTEXT", "输入过长"], ["TEST-RATE-LIMIT", "限流"], ["TEST-CONNECTION-LOST", "中断"]]) {
+    const id = "reason-" + uid();
+    const conv = { id, title: "failure", updatedAt: Date.now(), messages: [{role:"user",content:prompt}] };
+    await jfetch("/api/gen", {method:"POST", headers:{...JSONH,...AUTH}, body: JSON.stringify({convId:id,conv,provider:providerMock,model:"mock-model"})});
+    const {last} = await consumeSSE(id,cookie);
+    check("模型错误分类 "+prompt,last?.status==="error" && last.error?.title?.includes(title) && !!last.error.hint);
+    if(prompt==="TEST-CONTEXT")check("超长错误不回显请求内容",!JSON.stringify(last).includes("private-request-content"));
+    if(prompt==="TEST-CONNECTION-LOST"){
+      const record=await jfetch("/api/store?conv="+id,{headers:AUTH});
+      const reply=record.data?.conv?.messages?.at(-1);
+      check("断开时原文和未完成标记同时保存",reply?.content==="已收到的段落" && reply?.interrupted==="error");
+    }
+  }
+
   const convE = { id: "convE-" + uid(), title: "E", updatedAt: Date.now(), messages: [{ role: "user", content: "FAILTEST" }] };
   await jfetch("/api/store", { method: "POST", headers: { ...JSONH, ...AUTH }, body: JSON.stringify({ mode: "merge", conversations: [convE] }) });
   await jfetch("/api/gen", { method: "POST", headers: { ...JSONH, ...AUTH }, body: JSON.stringify({ convId: convE.id, conv: convE, provider: providerMock, model: "mock-model" }) });
